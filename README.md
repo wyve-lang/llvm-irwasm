@@ -27,7 +27,7 @@ Against the same seven programs written in [Almide](https://github.com/almide/al
 
 Six of the seven are at least as good as Almide everywhere, where up to 3% more cycles is taken as the same. **`btrees` is worse in all three**: the change to `wyvec` that made it better had a fault and was taken back. A new one is being designed in [wyve#940](https://github.com/wyve-lang/wyve/issues/940). Things to know about the table:
 
-- It does not compare compilers alone. The programs are built by a `wyvec` that is not released yet, with `-Oz`: arrays give back what they grew out of, there is a small sort, and JSON is lighter to read and write, which is not in `develop` yet ([wyve#947](https://github.com/wyve-lang/wyve/issues/947)).
+- It does not compare compilers alone. The programs are built by a `wyvec` that is not released yet, with `-Oz`: arrays give back what they grew out of, there is a small sort, and JSON is lighter to read and write, which is not in `develop` yet ([wyve#947](https://github.com/wyve-lang/wyve/issues/947)). The LLVM column is from before these changes.
 - `jsonround` leans on the library more than on this compiler: an array or object that is only filled and written is text from the beginning, where the compiler of Wyve can see that nobody else has it or what is in it. A program that reads what it made gains less.
 - LLVM is faster for `wordfreq`. It has vectors, and this does not.
 - Wyve's programs stop where a whole number overflows. Almide's go on with a wrong number.
