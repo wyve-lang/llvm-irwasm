@@ -4,6 +4,7 @@
 #import "IR.wyv"
 #import "Bytes.wyv"
 #import "Flow.wyv"
+#import "Polish.wyv"
 
 /// What a function calls and what it names, for who puts the module together
 @interface Needs : Object
@@ -158,7 +159,7 @@
             Value *v = i.values[k];
             if (v.form != LocalValue || kindOf[v.name] == 0) { continue; }
             BOOL isPlain = [i.op isEqualToString:@"load"] || ([i.op isEqualToString:@"store"] && k == 1);
-            if (!isPlain || (UInteger)(int)i.type.kind + 1 != kindOf[v.name]) { isOther[v.name] = YES; }
+            if (!isPlain || v.offset > 0 || (UInteger)(int)i.type.kind + 1 != kindOf[v.name]) { isOther[v.name] = YES; }
         }
     }
     for (Instruction *i in self.all) {
@@ -258,10 +259,11 @@
     switch (v.form) {
         case NumberValue: [self number:v.number kind:v.type.kind]; return;
         case NothingValue: [self zero:v.type.kind]; return;
-        case GlobalValue: [self number:[self.needs address:v.name] kind:PointerKind]; return;
+        case GlobalValue: [self number:((UInt64)[self.needs address:v.name] + v.offset) & 4294967295 kind:PointerKind]; return;
         case StructValue: [self wrong:@"a struct stands where a number should" at:nil]; return;
         case LocalValue: break;
     }
+    if (v.offset > 0) { [self address:v]; if (self.extra > 0) { [self number:self.extra kind:PointerKind]; [self.out byte:0x6a]; self.extra = 0; } return; }
     UInteger made = self.madeAt[v.name];
     if (made > 0) { if (self.isInside[made - 1]) { [self work:self.all[made - 1]]; return; } }
     if (self.roomOf[v.name] > 0) { [self address:v]; if (self.extra > 0) { [self number:self.extra kind:PointerKind]; [self.out byte:0x6a]; } return; }
@@ -280,6 +282,12 @@
 - (void)address:(Value *)v
 {
     self.extra = 0;
+    if (v.form == LocalValue && v.offset > 0) {
+        Value *from = [Value local:v.name type:v.type]; [self address:from]; UInt64 all = (self.extra + v.offset) & 4294967295;
+        // one that goes back cannot be told to a load, which only adds
+        if (all >= 2147483648) { [self number:all kind:PointerKind]; [self.out byte:0x6a]; all = 0; }
+        self.extra = all; return;
+    }
     if (v.form == LocalValue) {
         if (self.roomOf[v.name] > 0) { [self get:self.base]; self.extra = self.roomOf[v.name] - 1; return; }
         UInteger made = self.madeAt[v.name];
@@ -602,6 +610,6 @@
     [self arrange]; self.out = [[Bytes alloc] init]; self.setLocal = 0; [self code];
     if (self.needs.why.length > 0) { [self wrong:self.needs.why at:nil]; }
     Bytes *all = [[Bytes alloc] init];
-    [all count:self.rowCount]; [all add:self.rows]; [all add:self.out]; return all;
+    [all count:self.rowCount]; [all add:self.rows]; [all add:[Polish of:self.out]]; return all;
 }
 @end

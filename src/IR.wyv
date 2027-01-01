@@ -58,7 +58,11 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property (strong) Type *type;
 @property UInt64 number;
 @property (copy) String *name;
+/// Of an address: how many bytes behind what `name` says
+@property UInt64 offset;
 @property (strong) MutableArray<Value *> *parts;
+/// The same, further on by `n` bytes
+- (Value *)plus:(UInt64)n;
 + (Value *)of:(Form)form type:(Type *)type;
 + (Value *)number:(UInt64)n kind:(Kind)kind;
 + (Value *)local:(String *)name type:(Type *)type;
@@ -68,6 +72,12 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 + (Value *)of:(Form)form type:(Type *)type { Value *v = [[Value alloc] init]; v.form = form; v.type = type; v.name = @""; v.parts = [MutableArray array]; return v; }
 + (Value *)number:(UInt64)n kind:(Kind)kind { Value *v = [Value of:NumberValue type:[Type plain:kind]]; v.number = n; return v; }
 + (Value *)local:(String *)name type:(Type *)type { Value *v = [Value of:LocalValue type:type]; v.name = name; return v; }
+- (Value *)plus:(UInt64)n
+{
+    if (n == 0) { return self; }
+    if (self.form == NumberValue || self.form == NothingValue) { return [Value number:(self.number + n) & 4294967295 kind:PointerKind]; }
+    Value *v = [Value of:self.form type:self.type]; v.name = self.name; v.offset = (self.offset + n) & 4294967295; return v;
+}
 - (BOOL)isNumber:(UInt64)n { return self.form == NumberValue && self.number == n; }
 @end
 

@@ -72,7 +72,7 @@
 }
 - (Value *)copy:(Value *)v with:(Dictionary<String *, UInteger> *)given values:(Array<Value *> *)values front:(String *)front
 {
-    if (v.form == LocalValue) { UInteger k = given[v.name]; if (k > 0) { return values[k - 1]; } return [Value local:[front stringByAppendingString:v.name] type:v.type]; }
+    if (v.form == LocalValue) { UInteger k = given[v.name]; if (k > 0) { return [values[k - 1] plus:v.offset]; } return [[Value local:[front stringByAppendingString:v.name] type:v.type] plus:v.offset]; }
     if (v.parts.count == 0) { return v; }
     Value *w = [Value of:v.form type:v.type]; w.number = v.number; w.name = v.name; for (Value *p in v.parts) { [w.parts addObject:[self copy:p with:given values:values front:front]]; }
     return w;

@@ -1,0 +1,89 @@
+// The finished code of a function once more: jumps to where it goes on anyway, conditions that are turned around twice, and ends that nothing reaches.
+
+#import "Bytes.wyv"
+
+@interface Polish : Object
+@property (strong) MutableArray<Byte> *code;
+/// Where each instruction begins, how long it is, and whether it is left out
+@property (strong) MutableArray<UInteger> *starts;
+@property (strong) MutableArray<UInteger> *lengths;
+@property (strong) MutableArray<BOOL> *isGone;
+/// Of each `block`, `loop` and `if`, the place of its `end`; of an `else`, too
+@property (strong) MutableArray<UInteger> *endOf;
++ (Bytes *)of:(Bytes *)code;
+- (void)split;
+- (UInt64)op:(UInteger)k;
+- (UInteger)next:(UInteger)k;
+- (void)change:(UInteger)k to:(UInt64)op;
+/// Turns the comparison `k` around, if it is one of whole numbers
+- (BOOL)turn:(UInteger)k;
+- (UInteger)number:(UInteger)k;
+@end
+
+@implementation Polish
+- (UInt64)op:(UInteger)k { return k < self.starts.count ? (UInt64)self.code[self.starts[k]] : 0; }
+- (void)change:(UInteger)k to:(UInt64)op { self.code[self.starts[k]] = (Byte)op; }
+- (UInteger)next:(UInteger)k { UInteger n = k + 1; while (n < self.starts.count && self.isGone[n]) { n += 1; } return n; }
+- (UInteger)number:(UInteger)k
+{
+    UInteger at = self.starts[k] + 1; UInteger n = 0; UInteger by = 1;
+    while (YES) { UInteger b = (UInteger)self.code[at]; n += (b & 127) * by; if (b < 128) { return n; } by = by * 128; at += 1; }
+}
+- (void)split
+{
+    UInteger i = 0; MutableArray<UInteger> *open = [MutableArray array];
+    while (i < self.code.count) {
+        UInteger from = i; UInt64 op = (UInt64)self.code[i]; i += 1; UInteger numbers = 0;
+        if (op >= 2 && op <= 4) { i += 1; } else if (op == 0x0c || op == 0x0d || op == 0x10 || (op >= 0x20 && op <= 0x24) || op == 0x41 || op == 0x42) { numbers = 1; }
+        else if (op >= 0x28 && op <= 0x3e) { numbers = 2; } else if (op == 0x3f || op == 0x40) { i += 1; } else if (op == 0x43) { i += 4; } else if (op == 0x44) { i += 8; }
+        else if (op == 0xfc) { Byte sub = self.code[i]; i += sub == 10 ? 3 : sub == 11 ? 2 : 1; }
+        while (numbers > 0) { while (self.code[i] >= 128) { i += 1; } i += 1; numbers -= 1; }
+        UInteger k = self.starts.count; [self.starts addObject:from]; [self.lengths addObject:i - from]; [self.isGone addObject:NO]; [self.endOf addObject:0];
+        if (op >= 2 && op <= 4) { [open addObject:k]; }
+        else if (op == 0x05) { self.endOf[open.lastObject] = k; [open removeLastObject]; [open addObject:k]; }
+        else if (op == 0x0b && open.count > 0) { self.endOf[open.lastObject] = k; [open removeLastObject]; }
+    }
+}
+- (BOOL)turn:(UInteger)k
+{
+    UInt64 op = [self op:k]; Array<UInt64> *ones = @[0x46, 0x48, 0x49, 0x4a, 0x4b, 0x51, 0x53, 0x54, 0x55, 0x56]; Array<UInt64> *others = @[0x47, 0x4e, 0x4f, 0x4c, 0x4d, 0x52, 0x59, 0x5a, 0x57, 0x58];
+    for (UInteger n = 0; n < ones.count; n++) { if (ones[n] == op) { [self change:k to:others[n]]; return YES; } if (others[n] == op) { [self change:k to:ones[n]]; return YES; } }
+    return NO;
+}
++ (Bytes *)of:(Bytes *)code
+{
+    Polish *p = [[Polish alloc] init]; p.code = [MutableArray array]; [p.code addObjectsFromArray:code.all]; p.starts = [MutableArray array]; p.lengths = [MutableArray array]; p.isGone = [MutableArray array]; p.endOf = [MutableArray array]; [p split];
+    UInteger count = p.starts.count; MutableArray<UInteger> *open = [MutableArray array]; UInteger last = count; UInteger before = count;
+    for (UInteger k = 0; k < count; k++) {
+        if (p.isGone[k]) { continue; }
+        UInt64 op = [p op:k];
+        if (op == 0x45 && last < count) {
+            // not (a < b) is a >= b; not not x, where only a jump asks, is x
+            UInteger n = [p next:k]; UInt64 then = [p op:n]; BOOL asks = then == 0x04 || then == 0x0d;
+            if ([p op:last] == 0x45 && asks) { p.isGone[k] = YES; p.isGone[last] = YES; last = before; before = count; continue; }
+            if ([p turn:last]) { p.isGone[k] = YES; continue; }
+        }
+        if (op >= 2 && op <= 4) { [open addObject:k]; } else if (op == 0x05) { [open removeLastObject]; [open addObject:k]; } else if (op == 0x0b && open.count > 0) { [open removeLastObject]; }
+        if (op == 0x0c) {
+            // it goes on behind `end` after `end`, and behind an `else` at the end of that: is that where the jump leads?
+            UInteger left = [p number:k] + 1; UInteger at = [p next:k]; BOOL falls = left <= open.count;
+            while (falls && left > 0) {
+                if ([p op:at] == 0x05) { at = p.endOf[at]; }
+                if ([p op:at] != 0x0b) { falls = NO; break; }
+                UInteger what = open[open.count - ([p number:k] + 1 - left) - 1]; if ([p op:what] == 0x03 && left == 1) { falls = NO; break; }
+                left -= 1; at = [p next:at];
+            }
+            if (falls) { p.isGone[k] = YES; continue; }
+        }
+        before = last; last = k;
+    }
+    // an `else` with nothing behind it
+    for (UInteger k = 0; k < count; k++) { if (!p.isGone[k] && [p op:k] == 0x05) { if ([p op:[p next:k]] == 0x0b) { p.isGone[k] = YES; } } }
+    // the last `return`, and what stands behind it
+    UInteger n = count; MutableArray<UInteger> *tail = [MutableArray array]; while (n > 0 && tail.count < 3) { n -= 1; if (!p.isGone[n]) { [tail addObject:n]; } }
+    if (tail.count == 3) { if ([p op:tail[1]] == 0 && [p op:tail[2]] == 0x0f) { p.isGone[tail[1]] = YES; p.isGone[tail[2]] = YES; } }
+    Bytes *out = [[Bytes alloc] init];
+    for (UInteger k = 0; k < count; k++) { if (!p.isGone[k]) { for (UInteger i = 0; i < p.lengths[k]; i++) { [out.all addObject:p.code[p.starts[k] + i]]; } } }
+    return out;
+}
+@end
