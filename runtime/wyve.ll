@@ -370,3 +370,35 @@ each:
 end:
   ret i64 %c.next
 }
+
+; -1, 0 or 1 for two texts of the same length, by the first byte that differs
+define i32 @Wyve$String__orderBefore_(ptr %a, i64 %n, ptr %b, i64 %m) {
+  %alike = icmp eq i64 %n, %m
+  br i1 %alike, label %look, label %same
+look:
+  %i = call i64 @irwasm_difference(ptr %a, ptr %b, i64 %n)
+  %in = icmp ult i64 %i, %n
+  br i1 %in, label %differ, label %same
+differ:
+  %k = trunc i64 %i to i32
+  %pa = getelementptr i8, ptr %a, i32 %k
+  %pb = getelementptr i8, ptr %b, i32 %k
+  %u = load i8, ptr %pa
+  %v = load i8, ptr %pb
+  %less = icmp ult i8 %u, %v
+  %r = select i1 %less, i32 -1, i32 1
+  ret i32 %r
+same:
+  ret i32 0
+}
+; The first eight bytes, which have to be there
+define i64 @Wyve$String__eightByBytes(ptr %a, i64 %n) {
+  %few = icmp ult i64 %n, 8
+  br i1 %few, label %stop, label %fine
+fine:
+  %r = load i64, ptr %a, align 1
+  ret i64 %r
+stop:
+  call void @wyve_stop()
+  unreachable
+}
