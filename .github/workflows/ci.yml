@@ -10,21 +10,37 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - uses: bytecodealliance/actions/wasmtime/setup@v1
-      - name: The released wyvec
+      # This needs what comes with 0.9: until that is released, `develop` as of one commit, built with the last release
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: ~/wyve-built
+          key: wyvec-b4fa34f0b3e900590a1e99797e573087a7f83847
+      - uses: actions/checkout@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          repository: wyve-lang/wyve
+          ref: b4fa34f0b3e900590a1e99797e573087a7f83847
+          path: wyve
+      - name: Build wyvec
+        if: steps.built.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/wyve" && cd "$RUNNER_TEMP/wyve"
+          mkdir -p "$RUNNER_TEMP/wyve" ~/wyve-built && cd "$RUNNER_TEMP/wyve"
           gh release download v0.8.1 -R wyve-lang/wyve -p wyvec-linux-x86_64.tar.xz -p SHA256SUMS
           sha256sum --ignore-missing -c SHA256SUMS
           tar xJf wyvec-linux-x86_64.tar.xz
-          echo "WYVEC=$(find "$PWD" -name wyvec -type f | head -1)" >> "$GITHUB_ENV"
+          W="$PWD/wyvec-linux-x86_64/wyvec"
+          cd "$GITHUB_WORKSPACE/wyve"
+          "$W" run selfhost/scripts/build.wyv --release -- "$W" ~/wyve-built/wyvec
+      - run: echo "WYVEC=$HOME/wyve-built/wyvec" >> "$GITHUB_ENV"
       - run: clang --version && "$WYVEC" --version && wasmtime --version
       - run: tests/run.sh
