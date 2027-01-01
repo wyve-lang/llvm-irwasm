@@ -543,6 +543,7 @@
             UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1; for (UInteger p = 0; p < parts; p++) { [self push:i.values[n] part:p]; }
             [set addObject:i]; break;
         }
+        if (set.count == 0 || set.lastObject != i) { [self wrong:[String stringWithFormat:@"`%%%@` has no value for the way from `%%%@`", i.name, here] at:i]; }
     }
     for (UInteger n = set.count; n > 0; n--) { [self keep:set[n - 1]]; }
 }

@@ -301,7 +301,11 @@
         if (self.words.count == 0) { n += 1; continue; }
         if ([self isSign:'}']) { return; }
         if (self.words.count == 2 && self.words[1].sort == '.' && self.words[1].text[0] == ':') { b = [Block named:self.words[0].text]; [f.blocks addObject:b]; n += 1; continue; }
-        if (!b) { b = [Block named:@""]; [f.blocks addObject:b]; }
+        if (!b) {
+            // one without a name has the next number behind the parameters without one
+            UInteger unnamed = 0; for (UInteger k = 0; k < f.params.count; k++) { if ([f.params[k].name isEqualToString:[String stringWithFormat:@"%zu", unnamed]]) { unnamed += 1; } }
+            b = [Block named:[String stringWithFormat:@"%zu", unnamed]]; [f.blocks addObject:b];
+        }
         [b.body addObject:[self instruction]];
         if ([self failed]) { return; }
         n = self.line + 1;

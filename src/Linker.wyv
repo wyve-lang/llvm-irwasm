@@ -17,6 +17,8 @@
 @property (strong) Bytes *types;
 @property (strong) MutableDictionary<String *, UInteger> *typeAt;
 @property UInteger typeCount;
+/// Are the names of the functions written too, for who looks for a mistake?
+@property BOOL hasNames;
 + (Linker *)of:(Module *)m;
 /// The whole file. What is wrong is in `module.why`.
 - (Bytes *)linked;
@@ -102,6 +104,11 @@
     Bytes *all = [[Bytes alloc] init]; [all count:pieces]; [all add:data];
     [file plain:0x6d736100 bytes:4]; [file plain:1 bytes:4];
     [file section:1 of:types]; [file section:2 of:imports]; [file section:3 of:functions]; [file section:5 of:memory]; [file section:6 of:globals]; [file section:7 of:exports]; [file section:10 of:code]; if (pieces > 0) { [file section:11 of:all]; }
+    if (self.hasNames) {
+        Bytes *names = [[Bytes alloc] init]; [names count:self.system.count + self.own.count]; UInteger k = 0;
+        for (Function *f in self.system) { [names count:k]; [names text:f.name]; k += 1; } for (Function *f in self.own) { [names count:k]; [names text:f.name]; k += 1; }
+        Bytes *extra = [[Bytes alloc] init]; [extra text:@"name"]; [extra section:1 of:names]; [file section:0 of:extra];
+    }
     return file;
 }
 @end
