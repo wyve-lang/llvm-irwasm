@@ -3,6 +3,7 @@
 
 #import "IR.wyv"
 #import "Flow.wyv"
+#import "Tidy.wyv"
 
 /// Steps that lie in a row, from the one way in to the one way on; all others stop the program
 @interface Site : Object
@@ -24,6 +25,8 @@
 @property (strong) Module *module;
 @property (strong) MutableArray<Site *> *sites;
 + (void)run:(Module *)m in:(Array<Function *> *)all;
+/// Where several ways bring the same to a `phi`, they meet before it: what is brought is written once
++ (void)gather:(Function *)f;
 - (void)look:(Function *)f;
 /// Is what stands there fit, and what is it?
 - (BOOL)read:(Site *)s;
@@ -43,6 +46,35 @@
         if (functionAt[s.key] == 0) { Function *g = [o function:made.count + 1 from:s]; [made addObject:g]; functionAt[s.key] = made.count; [m add:g]; }
         [o call:made[functionAt[s.key] - 1] at:s];
     }
+    for (Function *f in all) { [Outliner gather:f]; }
+}
++ (void)gather:(Function *)f
+{
+    Flow *w = [Flow of:f]; if (w.why.length > 0) { return; } MutableArray<Block *> *more = [MutableArray array];
+    for (UInteger k = 1; k < w.order.count; k++) {
+        Block *j = [w block:k]; if (w.ins[k].all.count < 3 || ![j.body[0].op isEqualToString:@"phi"]) { continue; }
+        MutableDictionary<String *, UInteger> *count = [MutableDictionary dictionary]; MutableArray<String *> *keys = [MutableArray array];
+        for (UInteger p in w.ins[k].all) {
+            MutableString *t = [MutableString string]; String *from = [w block:p].name;
+            for (Instruction *i in j.body) { if (![i.op isEqualToString:@"phi"]) { break; } for (UInteger n = 0; n < i.labels.count; n++) { if ([i.labels[n] isEqualToString:from]) { [t appendFormat:@"%d%@;", (int)i.values[n].form, [Tidy spell:i.values[n]]]; break; } } }
+            [keys addObject:t]; count[t] += 1;
+        }
+        UInteger made = 0; MutableDictionary<String *, BOOL> *isDone = [MutableDictionary dictionary];
+        for (UInteger a = 0; a < keys.count; a++) {
+            String *key = keys[a]; if (count[key] < 2 || count[key] == keys.count || isDone[key]) { continue; } isDone[key] = YES; made += 1;
+            Block *b = [Block named:[String stringWithFormat:@"%@~m%zu", j.name, made]]; Instruction *go = [Instruction op:@"br" line:0]; [go.labels addObject:j.name]; [b.body addObject:go]; [more addObject:b]; BOOL isFirst = YES;
+            for (UInteger c = a; c < keys.count; c++) {
+                if (![keys[c] isEqualToString:key]) { continue; }
+                Block *p = [w block:w.ins[k].all[c]]; Instruction *e = p.body.lastObject; for (UInteger l = 0; l < e.labels.count; l++) { if ([e.labels[l] isEqualToString:j.name]) { e.labels[l] = b.name; } }
+                for (Instruction *i in j.body) {
+                    if (![i.op isEqualToString:@"phi"]) { break; }
+                    UInteger n = 0; BOOL isKept = NO; while (n < i.labels.count) { if (![i.labels[n] isEqualToString:p.name]) { n += 1; continue; } if (isFirst && !isKept) { i.labels[n] = b.name; isKept = YES; n += 1; } else { [i.labels removeObjectAtIndex:n]; [i.values removeObjectAtIndex:n]; } }
+                }
+                isFirst = NO;
+            }
+        }
+    }
+    for (Block *b in more) { [f.blocks addObject:b]; }
 }
 - (void)look:(Function *)f
 {
