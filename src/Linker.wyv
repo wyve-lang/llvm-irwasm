@@ -1,5 +1,5 @@
 // Puts the module together: what the program reaches from `_start`, and nothing else. The stack is in front of all data: one that grows too far runs out
-// of the memory and stops, and does not write over anything.
+// of the memory and stops, and does not write over anything. It has 128 KB: most variables are locals, and not there.
 
 #import "IR.wyv"
 #import "Bytes.wyv"
@@ -86,7 +86,7 @@
     if (m.why.length > 0) { return file; }
     UInteger count = 0; for (Function *f in self.system) { count += 1; self.needs.functionAt[f.name] = count; } for (Function *f in self.own) { count += 1; self.needs.functionAt[f.name] = count; }
 
-    UInteger at = 262144; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0;
+    UInteger at = 131072; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0;
     for (Global *g in m.globals) {
         if (!g.isUsed || [g.name isEqualToString:@"__heap_base"]) { continue; }
         UInteger a = MAX(g.alignment, (UInteger)1); at = (at + a - 1) / a * a; g.address = at; self.needs.addressOf[g.name] = at; at += [g.type size];
@@ -99,7 +99,7 @@
     for (Function *f in self.own) { UInteger t = [self type:f]; [functions count:t]; Bytes *b = [[Body of:f in:m needs:self.needs] written]; if (m.why.length > 0) { return file; } [code count:b.all.count]; [code add:b]; }
     Bytes *types = [[Bytes alloc] init]; [types count:self.typeCount]; [types add:self.types];
     Bytes *memory = [[Bytes alloc] init]; [memory byte:1]; [memory byte:0]; [memory count:at / 65536 + 1];
-    Bytes *globals = [[Bytes alloc] init]; [globals byte:1]; [globals byte:0x7f]; [globals byte:1]; [globals byte:0x41]; [globals whole:262144]; [globals byte:0x0b];
+    Bytes *globals = [[Bytes alloc] init]; [globals byte:1]; [globals byte:0x7f]; [globals byte:1]; [globals byte:0x41]; [globals whole:131072]; [globals byte:0x0b];
     Bytes *exports = [[Bytes alloc] init]; [exports byte:2]; [exports text:@"memory"]; [exports byte:2]; [exports byte:0]; [exports text:@"_start"]; [exports byte:0]; [exports count:self.needs.functionAt[@"_start"] - 1];
     Bytes *all = [[Bytes alloc] init]; [all count:pieces]; [all add:data];
     [file plain:0x6d736100 bytes:4]; [file plain:1 bytes:4];

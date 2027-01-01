@@ -56,36 +56,20 @@ no:
   ret i32 0
 }
 
-; Memory: 64 sizes of 16 bytes each, and powers of two behind them. What is given back waits in the list of its size. In front of each piece are 16 bytes
-; with the number of its size.
-define i32 @heap_class(i32 %n) {
-  %small = icmp ule i32 %n, 1024
-  br i1 %small, label %few, label %many
-few:
-  ; also one of no bytes has room for the list it waits in later
-  %none = icmp eq i32 %n, 0
-  %some = select i1 %none, i32 1, i32 %n
-  %up = add i32 %some, 15
-  %c = lshr i32 %up, 4
-  ret i32 %c
-many:
-  %less = sub i32 %n, 1
-  %z = call i32 @llvm.ctlz.i32(i32 %less, i1 false)
-  %k = sub i32 86, %z
-  ret i32 %k
-}
+; Memory. Up to 1024 bytes there are 64 sizes, and what is given back waits in the list of its size. Larger ones are as long as they have to be, and wait in one
+; list in the order of their addresses, where neighbours become one: that is how Almide does it. In front of each piece are 16 bytes: how long it is with
+; them, and in one that waits the next. `heap_at` is where nothing was handed out yet; above `heap_high` nothing was ever written, so it has only zeroes.
+@heap_large = global [4 x i32] zeroinitializer, align 16
 
-define i32 @heap_size(i32 %c) {
-  %few = icmp ule i32 %c, 64
-  br i1 %few, label %small, label %large
-small:
-  %s = shl i32 %c, 4
-  ret i32 %s
-large:
-  %k = sub i32 %c, 54
-  %t = shl i32 1, %k
-  ret i32 %t
+; how long a piece for `n` bytes is, with what is in front of it; `n` is at most 2^30
+define i32 @heap_length(i32 %n) alwaysinline {
+  %some = call i32 @llvm.umax.i32(i32 %n, i32 1)
+  %up = add i32 %some, 31
+  %r = and i32 %up, -16
+  ret i32 %r
 }
+declare i32 @llvm.umax.i32(i32, i32)
+declare i32 @llvm.umin.i32(i32, i32)
 
 ; Is there memory up to `end`, or can there be? An eighth more is asked for than is needed, so that it is not asked often.
 define i1 @heap_reach(i32 %end) {
@@ -112,12 +96,35 @@ none:
   ret i1 false
 }
 
+; where the next piece begins
+define ptr @heap_top() alwaysinline {
+  %was = load ptr, ptr @heap_at
+  %begun = icmp eq ptr %was, null
+  %at = select i1 %begun, ptr @__heap_base, ptr %was
+  ret ptr %at
+}
+
+; `heap_at` goes to `end`
+define void @heap_to(i32 %end) {
+  %after = inttoptr i32 %end to ptr
+  store ptr %after, ptr @heap_at
+  %high = load i32, ptr @heap_high
+  %most = call i32 @llvm.umax.i32(i32 %high, i32 %end)
+  store i32 %most, ptr @heap_high
+  ret void
+}
+@heap_high = global i32 0
+
 ; zeroed if `zeroes`; what is new has only zeroes
 define ptr @heap_take(i32 %n, i1 %zeroes) {
   %much = icmp ugt i32 %n, 1073741824
   br i1 %much, label %none, label %fits
 fits:
-  %c = call i32 @heap_class(i32 %n)
+  %all = call i32 @heap_length(i32 %n)
+  %few = icmp ule i32 %all, 1040
+  br i1 %few, label %small, label %large
+small:
+  %c = lshr i32 %all, 4
   %list = getelementptr [96 x ptr], ptr @heap_free, i32 0, i32 %c
   %first = load ptr, ptr %list
   %empty = icmp eq ptr %first, null
@@ -125,33 +132,137 @@ fits:
 old:
   %next = load ptr, ptr %first
   store ptr %next, ptr %list
+  br label %used
+large:
+  ; the first that is long enough
+  br label %ask
+ask:
+  %before = phi ptr [ @heap_large, %large ], [ %q, %on ]
+  %q.at = getelementptr i8, ptr %before, i32 4
+  %q = load ptr, ptr %q.at
+  %end.of = icmp eq ptr %q, null
+  br i1 %end.of, label %new, label %see
+see:
+  %has = load i32, ptr %q
+  %enough = icmp uge i32 %has, %all
+  br i1 %enough, label %cut, label %on
+on:
+  br label %ask
+cut:
+  %q.next.at = getelementptr i8, ptr %q, i32 4
+  %q.next = load ptr, ptr %q.next.at
+  %left = sub i32 %has, %all
+  %worth = icmp ugt i32 %left, 1040
+  br i1 %worth, label %two, label %whole
+two:
+  %rest = getelementptr i8, ptr %q, i32 %all
+  store i32 %left, ptr %rest
+  %rest.next = getelementptr i8, ptr %rest, i32 4
+  store ptr %q.next, ptr %rest.next
+  store ptr %rest, ptr %q.at
+  store i32 %all, ptr %q
+  br label %cut.done
+whole:
+  store ptr %q.next, ptr %q.at
+  br label %cut.done
+cut.done:
+  %q.piece = getelementptr i8, ptr %q, i32 16
+  br label %used
+used:
+  %p = phi ptr [ %first, %old ], [ %q.piece, %cut.done ]
   br i1 %zeroes, label %clear, label %given
 clear:
-  call void @llvm.memset.p0.i32(ptr %first, i8 0, i32 %n, i1 false)
+  call void @llvm.memset.p0.i32(ptr %p, i8 0, i32 %n, i1 false)
   br label %given
 given:
-  ret ptr %first
+  ret ptr %p
 new:
-  %size = call i32 @heap_size(i32 %c)
-  %was = load ptr, ptr @heap_at
-  %begun = icmp eq ptr %was, null
-  %at = select i1 %begun, ptr @__heap_base, ptr %was
+  %at = call ptr @heap_top()
   %from = ptrtoint ptr %at to i32
-  %head = add i32 %from, 16
-  %end = add i32 %head, %size
+  %end = add i32 %from, %all
   %over = icmp ult i32 %end, %from
   br i1 %over, label %none, label %room
 room:
   %got = call i1 @heap_reach(i32 %end)
   br i1 %got, label %take, label %none
 take:
-  %after = inttoptr i32 %end to ptr
-  store ptr %after, ptr @heap_at
-  store i32 %c, ptr %at
-  %piece = inttoptr i32 %head to ptr
+  %high = load i32, ptr @heap_high
+  call void @heap_to(i32 %end)
+  store i32 %all, ptr %at
+  %piece = getelementptr i8, ptr %at, i32 16
+  ; the last was given back once: what it wrote is still there
+  %dirty = icmp ult i32 %from, %high
+  %must = and i1 %dirty, %zeroes
+  br i1 %must, label %wipe, label %fresh
+wipe:
+  call void @llvm.memset.p0.i32(ptr %piece, i8 0, i32 %n, i1 false)
+  br label %fresh
+fresh:
   ret ptr %piece
 none:
   ret ptr null
+}
+
+; A large piece of `size` bytes at `b` goes into the list, or, as the last of all, becomes new again.
+define void @heap_give(ptr %b, i32 %size.0) {
+  %b.n = ptrtoint ptr %b to i32
+  br label %ask
+ask:
+  %p = phi ptr [ @heap_large, %0 ], [ %q, %on ]
+  %pp = phi ptr [ null, %0 ], [ %p, %on ]
+  %q.at = getelementptr i8, ptr %p, i32 4
+  %q = load ptr, ptr %q.at
+  %none = icmp eq ptr %q, null
+  br i1 %none, label %here, label %see
+see:
+  %above = icmp ugt ptr %q, %b
+  br i1 %above, label %here, label %on
+on:
+  br label %ask
+here:
+  %e = add i32 %b.n, %size.0
+  %q.n = ptrtoint ptr %q to i32
+  %meets = icmp eq i32 %e, %q.n
+  br i1 %meets, label %join, label %joined
+join:
+  %q.size = load i32, ptr %q
+  %with = add i32 %size.0, %q.size
+  %q.next.at = getelementptr i8, ptr %q, i32 4
+  %q.next = load ptr, ptr %q.next.at
+  br label %joined
+joined:
+  %size = phi i32 [ %size.0, %here ], [ %with, %join ]
+  %next = phi ptr [ %q, %here ], [ %q.next, %join ]
+  %p.size = load i32, ptr %p
+  %p.n = ptrtoint ptr %p to i32
+  %p.end = add i32 %p.n, %p.size
+  %touches = icmp eq i32 %p.end, %b.n
+  br i1 %touches, label %back, label %alone
+back:
+  %more = add i32 %p.size, %size
+  br label %put
+alone:
+  br label %put
+put:
+  %at = phi ptr [ %p, %back ], [ %b, %alone ]
+  %long = phi i32 [ %more, %back ], [ %size, %alone ]
+  %from = phi ptr [ %pp, %back ], [ %p, %alone ]
+  %from.at = getelementptr i8, ptr %from, i32 4
+  %at.n = ptrtoint ptr %at to i32
+  %stop = add i32 %at.n, %long
+  %top = load i32, ptr @heap_at
+  %last = icmp eq i32 %stop, %top
+  br i1 %last, label %lower, label %keep
+lower:
+  store ptr null, ptr %from.at
+  store ptr %at, ptr @heap_at
+  ret void
+keep:
+  store i32 %long, ptr %at
+  %at.next = getelementptr i8, ptr %at, i32 4
+  store ptr %next, ptr %at.next
+  store ptr %at, ptr %from.at
+  ret void
 }
 
 define ptr @malloc(i32 %n) {
@@ -178,12 +289,19 @@ define void @free(ptr %p) {
   br i1 %none, label %done, label %give
 give:
   %head = getelementptr i8, ptr %p, i32 -16
-  %c = load i32, ptr %head
+  %all = load i32, ptr %head
+  %few = icmp ule i32 %all, 1040
+  br i1 %few, label %small, label %large
+small:
+  %c = lshr i32 %all, 4
   %list = getelementptr [96 x ptr], ptr @heap_free, i32 0, i32 %c
   %next = load ptr, ptr %list
   store ptr %next, ptr %p
   store ptr %p, ptr %list
-  br label %done
+  ret void
+large:
+  call void @heap_give(ptr %head, i32 %all)
+  ret void
 done:
   ret void
 }
@@ -197,39 +315,36 @@ new:
   ret ptr %q
 old:
   %head = getelementptr i8, ptr %p, i32 -16
-  %c = load i32, ptr %head
-  %size = call i32 @heap_size(i32 %c)
-  %fits = icmp ule i32 %n, %size
+  %all = load i32, ptr %head
+  %much = icmp ugt i32 %n, 1073741824
+  br i1 %much, label %no, label %fine
+fine:
+  %want = call i32 @heap_length(i32 %n)
+  %fits = icmp ule i32 %want, %all
   br i1 %fits, label %same, label %more
 same:
   ret ptr %p
 more:
-  %much = icmp ugt i32 %n, 1073741824
-  br i1 %much, label %no, label %last
-last:
-  %from = ptrtoint ptr %p to i32
-  %end = add i32 %from, %size
-  %at = load ptr, ptr @heap_at
-  %top = ptrtoint ptr %at to i32
+  %from = ptrtoint ptr %head to i32
+  %end = add i32 %from, %all
+  %top = load i32, ptr @heap_at
   %is.last = icmp eq i32 %end, %top
   br i1 %is.last, label %longer, label %move
 longer:
-  %c.new = call i32 @heap_class(i32 %n)
-  %s.new = call i32 @heap_size(i32 %c.new)
-  %to = add i32 %from, %s.new
+  %to = add i32 %from, %want
   %got = call i1 @heap_reach(i32 %to)
   br i1 %got, label %here, label %no
 here:
-  %after = inttoptr i32 %to to ptr
-  store ptr %after, ptr @heap_at
-  store i32 %c.new, ptr %head
+  call void @heap_to(i32 %to)
+  store i32 %want, ptr %head
   ret ptr %p
 move:
   %r = call ptr @heap_take(i32 %n, i1 false)
   %bad = icmp eq ptr %r, null
   br i1 %bad, label %no, label %copy
 copy:
-  call void @llvm.memcpy.p0.p0.i32(ptr %r, ptr %p, i32 %size, i1 false)
+  %had = sub i32 %all, 16
+  call void @llvm.memcpy.p0.p0.i32(ptr %r, ptr %p, i32 %had, i1 false)
   call void @free(ptr %p)
   ret ptr %r
 no:
@@ -239,9 +354,7 @@ declare void @llvm.memcpy.p0.p0.i32(ptr, ptr, i32, i1)
 
 ; `free` cannot take one of these back: Wyve keeps what it gets here
 define i32 @posix_memalign(ptr %out, i32 %align, i32 %n) {
-  %was = load ptr, ptr @heap_at
-  %begun = icmp eq ptr %was, null
-  %at = select i1 %begun, ptr @__heap_base, ptr %was
+  %at = call ptr @heap_top()
   %from = ptrtoint ptr %at to i32
   %less = sub i32 %align, 1
   %up = add i32 %from, %less
@@ -256,8 +369,7 @@ ask:
   %got = call i1 @heap_reach(i32 %to)
   br i1 %got, label %yes, label %no
 yes:
-  %after = inttoptr i32 %to to ptr
-  store ptr %after, ptr @heap_at
+  call void @heap_to(i32 %to)
   store i32 %start, ptr %out
   ret i32 0
 no:
