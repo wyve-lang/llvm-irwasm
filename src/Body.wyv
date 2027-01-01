@@ -5,6 +5,7 @@
 #import "Bytes.wyv"
 #import "Flow.wyv"
 #import "Polish.wyv"
+#import "Locals.wyv"
 
 /// What a function calls and what it names, for who puts the module together
 @interface Needs : Object
@@ -613,6 +614,8 @@
     [self arrange]; self.out = [[Bytes alloc] init]; self.setLocal = 0; [self code];
     if (self.needs.why.length > 0) { [self wrong:self.needs.why at:nil]; }
     Bytes *all = [[Bytes alloc] init];
-    [all count:self.rowCount]; [all add:self.rows]; [all add:[Polish of:self.out]]; return all;
+    MutableArray<Byte> *types = [MutableArray array]; for (Value *p in self.function.params) { if (p.type.kind == StructKind) { for (Type *t in p.type.parts) { [types addObject:(Byte)[Body typeOf:t.kind]]; } } else { [types addObject:(Byte)[Body typeOf:p.type.kind]]; } }
+    for (UInteger n = 0; n < self.kinds.count; n++) { [types addObject:0x7f]; } for (UInteger n = 0; n < self.kinds.count; n++) { if (self.given + n < self.usedTimes.count && self.usedTimes[self.given + n] == 0) { continue; } types[self.numbers[self.given + n]] = (Byte)[Body typeOf:self.kinds[n]]; }
+    Locals *l = [Locals of:[Polish of:self.out] types:types given:self.given]; Bytes *code = [l written]; [all add:l.rows]; [all add:[Polish of:code]]; return all;
 }
 @end

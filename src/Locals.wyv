@@ -1,0 +1,158 @@
+// Locals that are never needed at the same time become one, above all where one is only the copy of another: then the copy is gone. Works on the finished code,
+// where it can be seen what is read when.
+
+#import "Bytes.wyv"
+#import "Polish.wyv"
+
+@interface Locals : Object
+@property (strong) Polish *code;
+/// The type of each local, and how many of them are parameters
+@property (strong) MutableArray<Byte> *types;
+@property UInteger given;
+/// Which local an instruction names, and 1
+@property (strong) MutableArray<UInteger> *names;
+/// For each instruction, a bit for each local: is what it has now still read behind here?
+@property (strong) MutableArray<UInt64> *live;
+@property UInteger width;
+/// Where it can go on: the next one, and where a jump leads, and 1
+@property (strong) MutableArray<UInteger> *jumps;
+@property (strong) MutableArray<BOOL> *stops;
+/// Bits again: which two locals are needed at the same time
+@property (strong) MutableArray<UInt64> *both;
+@property (strong) MutableArray<UInteger> *now;
+/// The declarations, for in front of the code
+@property (strong) Bytes *rows;
++ (Locals *)of:(Bytes *)code types:(Array<Byte> *)types given:(UInteger)given;
+- (void)flow;
+- (void)read;
+- (void)meet;
+- (BOOL)isLive:(UInteger)x behind:(UInteger)k;
+- (BOOL)are:(UInteger)a and:(UInteger)b;
+- (void)note:(UInteger)a with:(UInteger)b;
+- (UInteger)from:(UInteger)x;
+- (BOOL)join:(UInteger)a to:(UInteger)b;
+- (void)copies;
+- (Bytes *)written;
+@end
+
+@implementation Locals
++ (Locals *)of:(Bytes *)code types:(Array<Byte> *)types given:(UInteger)given
+{
+    Locals *l = [[Locals alloc] init]; l.code = [Polish split:code]; l.types = [MutableArray array]; [l.types addObjectsFromArray:types]; l.given = given; l.names = [MutableArray array]; l.live = [MutableArray array]; l.jumps = [MutableArray array];
+    l.stops = [MutableArray array]; l.both = [MutableArray array]; l.now = [MutableArray array]; l.rows = [[Bytes alloc] init]; l.width = (types.count + 63) / 64;
+    for (UInteger n = 0; n < types.count; n++) { [l.now addObject:n]; }
+    return l;
+}
+- (void)flow
+{
+    UInteger count = self.code.starts.count; MutableArray<UInteger> *open = [MutableArray array];
+    for (UInteger k = 0; k < count; k++) {
+        UInt64 op = [self.code op:k]; UInteger to = 0; BOOL stops = NO; UInteger name = 0;
+        if (op >= 0x20 && op <= 0x22) { name = [self.code number:k] + 1; }
+        if (op >= 2 && op <= 4) { [open addObject:k]; }
+        // where the condition does not hold: behind the `else`, or at the `end`
+        if (op == 0x04) { UInteger e = self.code.endOf[k]; to = [self.code op:e] == 0x05 ? e + 2 : e + 1; }
+        // the first part is through here, and goes on at the end
+        if (op == 0x05) { to = self.code.endOf[k] + 1; stops = YES; [open removeLastObject]; [open addObject:k]; }
+        if (op == 0x0b && open.count > 0) { [open removeLastObject]; }
+        if (op == 0x0c || op == 0x0d) {
+            UInteger d = [self.code number:k]; stops = op == 0x0c;
+            if (d >= open.count) { to = count; } else { UInteger at = open[open.count - 1 - d]; if ([self.code op:at] == 0x03) { to = at + 1; } else { UInteger e = self.code.endOf[at]; to = ([self.code op:e] == 0x05 ? self.code.endOf[e] : e) + 1; } }
+        }
+        if (op == 0 || op == 0x0f) { stops = YES; }
+        [self.names addObject:name]; [self.jumps addObject:to]; [self.stops addObject:stops];
+    }
+}
+- (BOOL)isLive:(UInteger)x behind:(UInteger)k { return ((self.live[k * self.width + x / 64] >> (UInt64)(x % 64)) & 1) == 1; }
+/// From the end on, until nothing changes: what is read behind each instruction
+- (void)read
+{
+    UInteger count = self.code.starts.count; UInteger w = self.width; MutableArray<UInt64> *before = [MutableArray array];
+    for (UInteger i = 0; i < (count + 1) * w; i++) { [before addObject:0]; [self.live addObject:0]; }
+    BOOL changes = YES;
+    while (changes) {
+        changes = NO;
+        for (UInteger k = count; k > 0; k--) {
+            UInteger i = k - 1; UInteger name = self.names[i]; UInteger to = self.jumps[i]; BOOL stops = self.stops[i]; UInt64 op = [self.code op:i];
+            for (UInteger j = 0; j < w; j++) {
+                UInt64 behind = stops ? 0 : before[k * w + j]; if (to > 0) { behind = behind | before[(to - 1) * w + j]; }
+                self.live[i * w + j] = behind; UInt64 at = behind;
+                if (name > 0) { if ((name - 1) / 64 == j) { UInt64 bit = (UInt64)1 << (UInt64)((name - 1) % 64); if (op == 0x20) { at = at | bit; } else { at = at & ~bit; } } }
+                if (before[i * w + j] != at) { before[i * w + j] = at; changes = YES; }
+            }
+        }
+    }
+    // what is read before it was ever written has its 0 from the start: it stays by itself
+    for (UInteger x = self.given; x < self.types.count; x++) { if (((before[x / 64] >> (UInt64)(x % 64)) & 1) == 1) { for (UInteger y = 0; y < self.types.count; y++) { if (x != y) { [self note:x with:y]; } } } }
+}
+- (BOOL)are:(UInteger)a and:(UInteger)b { return ((self.both[a * self.width + b / 64] >> (UInt64)(b % 64)) & 1) == 1; }
+- (void)note:(UInteger)a with:(UInteger)b
+{
+    UInteger i = a * self.width + b / 64; UInteger j = b * self.width + a / 64; self.both[i] = self.both[i] | ((UInt64)1 << (UInt64)(b % 64)); self.both[j] = self.both[j] | ((UInt64)1 << (UInt64)(a % 64));
+}
+/// Two meet where one is written while the other is still read later, but for a copy of that other
+- (void)meet
+{
+    for (UInteger k = 0; k < self.code.starts.count; k++) {
+        UInt64 op = [self.code op:k]; if (op != 0x21 && op != 0x22) { continue; }
+        UInteger x = self.names[k] - 1; UInteger from = 0; if (k > 0) { if ([self.code op:k - 1] == 0x20) { from = self.names[k - 1]; } }
+        for (UInteger j = 0; j < self.width; j++) {
+            UInt64 bits = self.live[k * self.width + j];
+            while (bits != 0) { UInt64 low = bits & (~bits + 1); UInteger at = 0; UInt64 b = low; while (b > 1) { b = b >> 1; at += 1; } UInteger y = j * 64 + at; if (y != x && y + 1 != from) { [self note:x with:y]; } bits = bits ^ low; }
+        }
+    }
+    // the parameters are all there at the start
+    for (UInteger a = 0; a < self.given; a++) { for (UInteger b = a + 1; b < self.given; b++) { [self note:a with:b]; } }
+}
+- (UInteger)from:(UInteger)x { UInteger y = x; while (self.now[y] != y) { y = self.now[y]; } return y; }
+- (BOOL)join:(UInteger)a to:(UInteger)b
+{
+    UInteger x = [self from:a]; UInteger y = [self from:b]; if (x == y) { return YES; } if (self.types[x] != self.types[y] || [self are:x and:y]) { return NO; }
+    UInteger keep = MIN(x, y); UInteger goes = MAX(x, y); self.now[goes] = keep;
+    for (UInteger z = 0; z < self.types.count; z++) { if (z != keep && z != goes && [self are:goes and:z]) { [self note:keep with:z]; } }
+    return YES;
+}
+/// Values that are only moved: some are read, one after the other, and then written from the last to the first
+- (void)copies
+{
+    UInteger k = 0; UInteger count = self.code.starts.count;
+    while (k < count) {
+        if ([self.code op:k] != 0x21) { k += 1; continue; }
+        UInteger n = 0; while (k + n < count && [self.code op:k + n] == 0x21) { n += 1; }
+        for (UInteger i = 0; i < n && i < k; i++) { UInteger at = k - 1 - i; UInt64 op = [self.code op:at]; if (op == 0x20) { [self join:self.names[at] - 1 to:self.names[k + i] - 1]; } else if (op != 0x41 && op != 0x42 && op != 0x43 && op != 0x44) { break; } }
+        k += n;
+    }
+}
+- (Bytes *)written
+{
+    [self flow]; for (UInteger i = 0; i < self.types.count * self.width; i++) { [self.both addObject:0]; }
+    if (self.types.count == 0) { [self.rows count:0]; return [self.code joined]; }
+    [self read]; [self meet]; [self copies];
+    // any others that never meet: fewer names, and shorter ones
+    for (UInteger x = self.given; x < self.types.count; x++) { if ([self from:x] != x) { continue; } for (UInteger y = self.given; y < x; y++) { if ([self from:y] == y) { if ([self join:x to:y]) { break; } } } }
+    // what is moved to where it is already
+    UInteger k = 0; UInteger count = self.code.starts.count;
+    while (k < count) {
+        if ([self.code op:k] != 0x21) { k += 1; continue; }
+        UInteger n = 0; while (k + n < count && [self.code op:k + n] == 0x21) { n += 1; }
+        for (UInteger i = 0; i < n && i < k; i++) {
+            UInteger at = k - 1 - i; UInt64 op = [self.code op:at]; if (op != 0x20 && op != 0x41 && op != 0x42 && op != 0x43 && op != 0x44) { break; }
+            if (op == 0x20) { if ([self from:self.names[at] - 1] == [self from:self.names[k + i] - 1]) { self.code.isGone[at] = YES; self.code.isGone[k + i] = YES; } }
+        }
+        k += n;
+    }
+    // new numbers, by type
+    MutableArray<UInteger> *number = [MutableArray array]; for (UInteger x = 0; x < self.types.count; x++) { [number addObject:x]; }
+    MutableArray<BOOL> *isNamed = [MutableArray array]; for (UInteger x = 0; x < self.types.count; x++) { [isNamed addObject:NO]; } for (UInteger i = 0; i < count; i++) { if (self.names[i] > 0 && !self.code.isGone[i]) { isNamed[[self from:self.names[i] - 1]] = YES; } }
+    UInteger next = self.given; UInteger rows = 0; Bytes *list = [[Bytes alloc] init];
+    for (UInt64 t in @[0x7f, 0x7e, 0x7d, 0x7c]) { UInteger n = 0; for (UInteger x = self.given; x < self.types.count; x++) { if ((UInt64)self.types[x] == t && self.now[x] == x && isNamed[x]) { number[x] = next; next += 1; n += 1; } } if (n > 0) { rows += 1; [list count:n]; [list byte:t]; } }
+    [self.rows count:rows]; [self.rows add:list];
+    Bytes *out = [[Bytes alloc] init];
+    for (UInteger i = 0; i < count; i++) {
+        if (self.code.isGone[i]) { continue; }
+        if (self.names[i] > 0) { [out byte:[self.code op:i]]; [out count:number[[self from:self.names[i] - 1]]]; continue; }
+        for (UInteger b = 0; b < self.code.lengths[i]; b++) { [out.all addObject:self.code.code[self.code.starts[i] + b]]; }
+    }
+    return out;
+}
+@end

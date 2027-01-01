@@ -11,6 +11,10 @@
 /// Of each `block`, `loop` and `if`, the place of its `end`; of an `else`, too
 @property (strong) MutableArray<UInteger> *endOf;
 + (Bytes *)of:(Bytes *)code;
+/// Only taken apart
++ (Polish *)split:(Bytes *)code;
+/// What is left of it
+- (Bytes *)joined;
 - (void)split;
 - (UInt64)op:(UInteger)k;
 - (UInteger)next:(UInteger)k;
@@ -50,9 +54,20 @@
     for (UInteger n = 0; n < ones.count; n++) { if (ones[n] == op) { [self change:k to:others[n]]; return YES; } if (others[n] == op) { [self change:k to:ones[n]]; return YES; } }
     return NO;
 }
-+ (Bytes *)of:(Bytes *)code
++ (Polish *)split:(Bytes *)code
 {
     Polish *p = [[Polish alloc] init]; p.code = [MutableArray array]; [p.code addObjectsFromArray:code.all]; p.starts = [MutableArray array]; p.lengths = [MutableArray array]; p.isGone = [MutableArray array]; p.endOf = [MutableArray array]; [p split];
+    return p;
+}
+- (Bytes *)joined
+{
+    Bytes *out = [[Bytes alloc] init];
+    for (UInteger k = 0; k < self.starts.count; k++) { if (!self.isGone[k]) { for (UInteger i = 0; i < self.lengths[k]; i++) { [out.all addObject:self.code[self.starts[k] + i]]; } } }
+    return out;
+}
++ (Bytes *)of:(Bytes *)code
+{
+    Polish *p = [Polish split:code];
     UInteger count = p.starts.count; MutableArray<UInteger> *open = [MutableArray array]; UInteger last = count; UInteger before = count;
     for (UInteger k = 0; k < count; k++) {
         if (p.isGone[k]) { continue; }
@@ -82,8 +97,6 @@
     // the last `return`, and what stands behind it
     UInteger n = count; MutableArray<UInteger> *tail = [MutableArray array]; while (n > 0 && tail.count < 3) { n -= 1; if (!p.isGone[n]) { [tail addObject:n]; } }
     if (tail.count == 3) { if ([p op:tail[1]] == 0 && [p op:tail[2]] == 0x0f) { p.isGone[tail[1]] = YES; p.isGone[tail[2]] = YES; } }
-    Bytes *out = [[Bytes alloc] init];
-    for (UInteger k = 0; k < count; k++) { if (!p.isGone[k]) { for (UInteger i = 0; i < p.lengths[k]; i++) { [out.all addObject:p.code[p.starts[k] + i]]; } } }
-    return out;
+    return [p joined];
 }
 @end

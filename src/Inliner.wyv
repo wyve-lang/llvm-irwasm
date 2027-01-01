@@ -11,6 +11,7 @@
 /// 1 while the calls of a function are looked at, 2 after that
 @property (strong) MutableDictionary<String *, int> *state;
 @property UInteger copies;
+@property (strong) MutableDictionary<String *, BOOL> *isSingle;
 /// Is this the second time, when short functions that call nobody are put in too?
 @property BOOL isLast;
 /// All that is reached, each behind what it calls
@@ -19,6 +20,8 @@
 - (void)spread;
 + (void)run:(Module *)m from:(Function *)first;
 - (void)visit:(Function *)f;
+/// Which functions have a single call, and may go to where that is
+- (void)count;
 - (BOOL)isSmall:(Function *)f;
 /// Blocks that only stop the program become one. Else the engine puts what they call into each place, among the code that is used.
 - (void)joinStops:(Function *)f;
@@ -28,9 +31,27 @@
 @end
 
 @implementation Inliner
-+ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread];
++ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.isSingle = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread];
     // now that the numbers are known, many a check is gone: what is short by now, and calls nobody, goes in as well
-    [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread];
+    [i count]; [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread];
+}
+- (void)count
+{
+    MutableDictionary<String *, UInteger> *calls = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isOnce = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isAgain = [MutableDictionary dictionary];
+    for (Function *f in self.order) { for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { calls[i.how] += 1; } } } }
+    isOnce[@"_start"] = YES;
+    for (UInteger n = self.order.count; n > 0; n--) {
+        // from `main` down: what runs once has to stay short of loops that call something, as it is never translated well
+        Function *f = self.order[n - 1]; BOOL once = isOnce[f.name] && !isAgain[f.name]; Flow *w = [Flow of:f]; if (w.why.length > 0) { continue; } MutableArray<BOOL> *loops = [w inLoops];
+        for (UInteger k = 0; k < w.order.count; k++) {
+            for (Instruction *i in [w block:k].body) {
+                if (![i.op isEqualToString:@"call"] || [i.how hasPrefix:@"llvm."]) { continue; }
+                BOOL runsAgain = loops[k]; if (once && !runsAgain && calls[i.how] == 1) { isOnce[i.how] = YES; } else { isAgain[i.how] = YES; }
+                // what runs more than once stays small: V8 puts more into what is small, and less where few functions are
+                if (calls[i.how] == 1 && once && !runsAgain) { self.isSingle[i.how] = YES; }
+            }
+        }
+    }
 }
 - (void)spread
 {
@@ -72,7 +93,7 @@
             Function *g = nil; if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { g = [self.module function:i.how]; }
             if (g) {
                 if (g.blocks.count > 0 && self.state[g.name] == 0) { [self visit:g]; }
-                if (g.blocks.count > 0 && g.why.length == 0 && self.state[g.name] == 2) { if ([self isSmall:g]) { now = [self put:g for:i behind:now into:out]; continue; } }
+                if (g.blocks.count > 0 && g.why.length == 0 && self.state[g.name] == 2) { if ((self.isLast && self.isSingle[g.name] && !g.isApart) || [self isSmall:g]) { now = [self put:g for:i behind:now into:out]; continue; } }
             }
             [now.body addObject:i];
         }

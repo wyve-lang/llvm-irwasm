@@ -40,6 +40,8 @@
 - (Block *)block:(UInteger)k;
 - (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out;
 - (BOOL)is:(UInteger)a above:(UInteger)b;
+/// Which blocks run again: each that lies on a way back to a loop's start
+- (MutableArray<BOOL> *)inLoops;
 @end
 @implementation Flow
 - (UInteger)place:(String *)label { return self.number[self.at[label] - 1] - 1; }
@@ -55,6 +57,17 @@
     [out addObject:b];
 }
 - (BOOL)is:(UInteger)a above:(UInteger)b { UInteger x = b; while (x > a) { x = self.above[x]; } return x == a; }
+- (MutableArray<BOOL> *)inLoops
+{
+    MutableArray<BOOL> *is = [MutableArray array]; for (UInteger k = 0; k < self.order.count; k++) { [is addObject:NO]; }
+    for (UInteger e = 0; e < self.to.count; e++) {
+        UInteger head = self.to[e]; if (head > self.from[e]) { continue; }
+        MutableArray<BOOL> *seen = [MutableArray array]; for (UInteger k = 0; k < self.order.count; k++) { [seen addObject:k == head]; }
+        MutableArray<UInteger> *work = [MutableArray array]; [work addObject:self.from[e]]; is[head] = YES;
+        while (work.count > 0) { UInteger k = work.lastObject; [work removeLastObject]; if (seen[k]) { continue; } seen[k] = YES; is[k] = YES; for (UInteger p in self.ins[k].all) { [work addObject:p]; } }
+    }
+    return is;
+}
 + (Flow *)of:(Function *)f
 {
     Flow *w = [[Flow alloc] init]; w.function = f; w.at = [MutableDictionary dictionary]; w.order = [MutableArray array]; w.number = [MutableArray array]; w.above = [MutableArray array];
