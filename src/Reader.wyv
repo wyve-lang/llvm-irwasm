@@ -46,6 +46,7 @@
 - (void)advice;
 - (Value *)value:(Type *)t;
 - (Value *)typed;
+- (Value *)zeroes;
 - (Value *)constant:(String *)w of:(Type *)t;
 - (void)global:(String *)name;
 - (void)bytes:(Value *)v into:(MutableArray<Byte> *)out;
@@ -176,7 +177,20 @@
         }
         return v;
     }
+    // an address that is known as a number
+    if (w.sort == 'w' && [w.text isEqualToString:@"inttoptr"] && t.kind == PointerKind) {
+        [self expect:'(']; Value *v = [self typed]; if (![self takeWord:@"to"]) { [self wrong:@"`to` is expected here"]; } [self type]; [self expect:')'];
+        if (v.form != NumberValue) { [self wrong:@"only a number can be an address here"]; } return [Value number:v.number & 0xffffffff kind:PointerKind];
+    }
     return [self constant:w.text of:t];
+}
+/// A vector of which nothing but zeroes are stored: as many numbers of 64 bits
+- (Value *)zeroes
+{
+    [self expect:'<']; Result<Integer> *n = [[self next].text parseInteger]; if (!n.ok || ![self takeWord:@"x"]) { [self wrong:@"vectors are not supported yet"]; return [Value number:0 kind:NoKind]; }
+    Type *of = [self type]; [self expect:'>']; UInteger size = (UInteger)n.value * [of size]; BOOL isZero = [self takeWord:@"zeroinitializer"];
+    Type *t = [Type plain:StructKind]; for (UInteger k = 0; k < size / 8; k++) { [t.parts addObject:[Type plain:LongKind]]; }
+    if (!isZero || size % 8 != 0 || size == 0 || size > 64) { [self wrong:@"vectors are not supported yet"]; } return [Value of:NothingValue type:t];
 }
 - (Value *)typed { [self advice]; Type *t = [self type]; return [self value:t]; }
 
@@ -261,7 +275,7 @@
     [self advice];
     if ([op isEqualToString:@"alloca"]) { i.type = [self type]; return i; }
     if ([op isEqualToString:@"load"]) { [self takeWord:@"atomic"]; [self advice]; i.type = [self type]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
-    if ([op isEqualToString:@"store"]) { [self takeWord:@"atomic"]; [self advice]; Value *v = [self typed]; i.type = v.type; [i.values addObject:v]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
+    if ([op isEqualToString:@"store"]) { [self takeWord:@"atomic"]; [self advice]; Value *v = [self isSign:'<'] ? [self zeroes] : [self typed]; i.type = v.type; [i.values addObject:v]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
     if ([op isEqualToString:@"icmp"] || [op isEqualToString:@"fcmp"]) {
         i.how = [self next].text; Value *a = [self typed]; [self expect:',']; [i.values addObject:a]; [i.values addObject:[self value:a.type]]; i.type = [Type plain:BitKind]; return i;
     }
