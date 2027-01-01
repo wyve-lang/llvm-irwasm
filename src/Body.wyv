@@ -33,6 +33,10 @@
 @property (strong) MutableArray<UInteger> *numbers;
 @property (strong) Bytes *rows;
 @property UInteger rowCount;
+/// Is it set once and read once?
+@property (strong) MutableArray<BOOL> *once;
+/// Is nothing between here and the end of what stands around it, so that a jump there can be left out? How many of `open` end here
+@property UInteger falls;
 /// The first local of each value, and 1
 @property (strong) MutableDictionary<String *, UInteger> *localOf;
 /// The type of each local that is no parameter, and how many parameters there are
@@ -120,7 +124,7 @@
 {
     Body *b = [[Body alloc] init]; b.module = m; b.function = f; b.needs = needs; b.out = [[Bytes alloc] init]; b.flow = [Flow of:f];
     b.localOf = [MutableDictionary dictionary]; b.kinds = [MutableArray array]; b.slotOf = [MutableDictionary dictionary]; b.roomOf = [MutableDictionary dictionary]; b.all = [MutableArray array];
-    b.madeAt = [MutableDictionary dictionary]; b.usesOf = [MutableDictionary dictionary]; b.isInside = [MutableArray array]; b.open = [MutableArray array]; b.spareKinds = [MutableArray array]; b.spareLocals = [MutableArray array]; b.usedTimes = [MutableArray array]; b.numbers = [MutableArray array];
+    b.madeAt = [MutableDictionary dictionary]; b.usesOf = [MutableDictionary dictionary]; b.isInside = [MutableArray array]; b.open = [MutableArray array]; b.spareKinds = [MutableArray array]; b.spareLocals = [MutableArray array]; b.usedTimes = [MutableArray array]; b.numbers = [MutableArray array]; b.once = [MutableArray array];
     return b;
 }
 - (void)wrong:(String *)why at:(Instruction *)i { [self.module wrong:[String stringWithFormat:@"in `%@`: %@", self.function.name, why] line:i ? i.line : 0]; }
@@ -219,6 +223,7 @@
 /// Those of one type side by side, and in each of them the most used first: both makes the code shorter
 - (void)arrange
 {
+    [self.once removeAllObjects]; for (UInteger n = 0; n < self.given + self.kinds.count; n++) { [self.once addObject:n < self.usedTimes.count ? self.usedTimes[n] == 2 && n >= self.given : NO]; }
     [self.numbers removeAllObjects]; for (UInteger n = 0; n < self.given + self.kinds.count; n++) { [self.numbers addObject:n]; }
     UInteger next = self.given; self.rows = [[Bytes alloc] init]; self.rowCount = 0; while (self.usedTimes.count < self.numbers.count) { [self.usedTimes addObject:0]; }
     for (Kind type in @[IntKind, LongKind, FloatKind, DoubleKind]) {
@@ -235,7 +240,7 @@
 {
     UInteger local = [self numbered:given];
     // what was just put there is still at hand
-    if (self.setEnd == self.out.all.count && self.setLocal == local + 1) { self.out.all[self.setAt] = 0x22; self.setLocal = 0; return; }
+    if (self.setEnd == self.out.all.count && self.setLocal == local + 1) { if (self.numbers.count > given && self.once[given]) { while (self.out.all.count > self.setAt) { [self.out.all removeLastObject]; } } else { self.out.all[self.setAt] = 0x22; } self.setLocal = 0; return; }
     [self.out byte:0x20]; [self.out count:local];
 }
 - (void)set:(UInteger)given { UInteger local = [self numbered:given]; self.setAt = self.out.all.count; [self.out byte:0x21]; [self.out count:local]; self.setEnd = self.out.all.count; self.setLocal = local + 1; }

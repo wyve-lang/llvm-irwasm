@@ -1,6 +1,6 @@
-// Small functions, and those that say so, are put where they are called. This is the one step that the engine cannot make up for: it starts with code that it
-// translates quickly, in which each call costs, and stays there in a long loop. A function that is large is left alone, also if only one place calls it: what
-// runs once, as `main`, is never translated well.
+// Functions that say so are put where they are called, and those that only hand on to another. Everything else is left to the engine: V8 puts small functions
+// into what calls them by how often that happens, which is not known here. It also does much less of it where only few functions of a module are small, as it
+// then takes the module for finished. Putting more in here made `fib` half as fast again.
 
 #import "IR.wyv"
 #import "Flow.wyv"
@@ -38,7 +38,7 @@
             n += 1;
         }
     }
-    return n <= 30;
+    return n == 0;
 }
 - (void)visit:(Function *)f
 {
