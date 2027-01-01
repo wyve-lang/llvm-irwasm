@@ -280,7 +280,9 @@
     }
     if ([op isEqualToString:@"call"]) {
         i.type = [self type]; Word f = [self next]; i.how = f.text;
-        if (f.sort != '@') { [self wrong:f.sort == '%' ? @"a call by an address is not supported yet" : [String stringWithFormat:@"`call … %@` is not supported", f.text]]; return i; }
+        // by an address: `Linker` finds out who that can be
+        if (f.sort == '%') { i.how = [@"%" stringByAppendingString:f.text]; }
+        else if (f.sort != '@') { [self wrong:[String stringWithFormat:@"`call … %@` is not supported", f.text]]; return i; }
         [self expect:'(']; while (![self isSign:')'] && ![self failed]) { [i.values addObject:[self typed]]; if (![self take:',']) { break; } } [self expect:')'];
         return i;
     }

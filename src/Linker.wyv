@@ -27,6 +27,14 @@
 - (BOOL)reaches:(String *)name;
 /// A program that never gives memory back needs no lists of free pieces, and one that closes no pool none that is left over
 - (void)settle;
+/// A function whose address is taken is called where that address goes. There is no table of functions: where only one fits a call, that one is called, and where
+/// a variable never gets any address in this program, it is 0.
+- (void)pointers;
+/// What is reached from `_start`, also by an address, and whose address is taken there
+- (void)walkInto:(MutableArray<Function *> *)all taken:(MutableArray<String *> *)taken;
+- (void)take:(Value *)v into:(MutableArray<String *> *)taken;
++ (BOOL)fits:(Instruction *)call to:(Function *)f;
+- (void)mention:(Value *)v reads:(BOOL)reads into:(MutableDictionary<String *, BOOL> *)isSet;
 /// `f.only` takes the place of `f`
 - (void)take:(String *)name;
 + (UInteger)find:(Array<Byte> *)part in:(Array<Byte> *)all;
@@ -66,8 +74,69 @@
     }
     return seen[name];
 }
+- (void)take:(Value *)v into:(MutableArray<String *> *)taken
+{
+    for (Value *p in v.parts) { [self take:p into:taken]; }
+    if (v.form == GlobalValue && ![self.module global:v.name] && [self.module function:v.name] && ![taken containsObject:v.name]) { [taken addObject:v.name]; }
+}
+- (void)walkInto:(MutableArray<Function *> *)all taken:(MutableArray<String *> *)taken
+{
+    MutableDictionary<String *, BOOL> *seen = [MutableDictionary dictionary]; seen[@"_start"] = YES; [all addObject:[self.module function:@"_start"]]; UInteger n = 0; UInteger t = 0;
+    while (n < all.count) {
+        Function *f = all[n]; n += 1;
+        for (Block *b in f.blocks) {
+            for (Instruction *i in b.body) {
+                for (Value *v in i.values) { [self take:v into:taken]; }
+                if ([i.op isEqualToString:@"call"] && !seen[i.how]) { seen[i.how] = YES; Function *g = [self.module function:i.how]; if (g) { [all addObject:g]; } }
+            }
+        }
+        while (t < taken.count) { String *x = taken[t]; t += 1; if (!seen[x]) { seen[x] = YES; [all addObject:[self.module function:x]]; } }
+    }
+}
++ (BOOL)fits:(Instruction *)call to:(Function *)f
+{
+    if (f.params.count != call.values.count || f.gives.kind != call.type.kind) { return NO; }
+    for (UInteger k = 0; k < f.params.count; k++) { if (f.params[k].type.kind != call.values[k].type.kind) { return NO; } } return YES;
+}
+- (void)pointers
+{
+    MutableArray<Function *> *all = [MutableArray array]; MutableArray<String *> *taken = [MutableArray array]; [self walkInto:all taken:taken];
+    // variables that are only read and set, each as a whole
+    MutableDictionary<String *, BOOL> *isSet = [MutableDictionary dictionary]; BOOL calls = NO;
+    for (Function *f in all) {
+        for (Block *b in f.blocks) {
+            for (Instruction *i in b.body) {
+                if ([i.op isEqualToString:@"call"] && [i.how hasPrefix:@"%"]) { calls = YES; }
+                BOOL reads = [i.op isEqualToString:@"load"];
+                for (Value *v in i.values) { [self mention:v reads:reads && v.offset == 0 && i.type.kind == PointerKind into:isSet]; }
+            }
+        }
+    }
+    if (!calls && taken.count == 0) { return; }
+    for (Function *f in all) {
+        for (Block *b in f.blocks) {
+            for (Instruction *i in b.body) {
+                if ([i.op isEqualToString:@"load"] && i.type.kind == PointerKind && i.values[0].form == GlobalValue && i.values[0].offset == 0) {
+                    Global *g = [self.module global:i.values[0].name]; if (!g || g.bytes.count > 0 || g.type.kind != PointerKind || isSet[g.name]) { continue; }
+                    i.op = @"select"; [i.values removeAllObjects]; [i.values addObject:[Value number:1 kind:BitKind]]; [i.values addObject:[Value number:0 kind:PointerKind]]; [i.values addObject:[Value number:0 kind:PointerKind]]; continue;
+                }
+                if (![i.op isEqualToString:@"call"] || ![i.how hasPrefix:@"%"]) { continue; }
+                String *one = @""; UInteger many = 0; for (String *x in taken) { if ([Linker fits:i to:[self.module function:x]]) { one = x; many += 1; } }
+                if (many > 1) { [self.module wrong:[String stringWithFormat:@"`%@` calls an address that can be one of %zu functions, as `%@`: that is not supported yet", f.name, many, one] line:i.line]; return; }
+                // without one that fits, nobody comes here
+                if (many == 1) { i.how = one; } else { i.how = @"llvm.trap"; [i.values removeAllObjects]; }
+            }
+        }
+    }
+    // what is left of an address is that it is not 0, and another one than that of any other function
+    for (Function *f in all) { for (Block *b in f.blocks) { for (Instruction *i in b.body) { for (UInteger k = 0; k < i.values.count; k++) { Value *v = i.values[k]; if (v.form != GlobalValue || v.parts.count > 0) { continue; }
+        for (UInteger n = 0; n < taken.count; n++) { if ([taken[n] isEqualToString:v.name]) { i.values[k] = [Value number:(UInt64)n + 1 kind:PointerKind]; } } } } } }
+}
+/// Any use of a variable but one that reads it may set it
+- (void)mention:(Value *)v reads:(BOOL)reads into:(MutableDictionary<String *, BOOL> *)isSet { for (Value *p in v.parts) { [self mention:p reads:NO into:isSet]; } if (v.form == GlobalValue && !reads) { isSet[v.name] = YES; } }
 - (void)settle
 {
+    [self pointers]; if (self.module.why.length > 0) { return; }
     if (![self reaches:@"wyve_pool_close"]) { [self take:@"wyve_pool_get"]; }
     if (![self reaches:@"free"] && ![self reaches:@"realloc"]) { [self take:@"heap_take"]; }
 }
@@ -109,7 +178,7 @@
 - (Bytes *)linked
 {
     Module *m = self.module; Bytes *file = [[Bytes alloc] init]; [self start]; if (m.why.length > 0) { return file; }
-    [self settle];
+    [self settle]; if (m.why.length > 0) { return file; }
     [Inliner run:m from:[m function:@"_start"]];
     self.isFound[@"_start"] = YES; [self.own addObject:[m function:@"_start"]]; UInteger n = 0;
     while (n < self.own.count && m.why.length == 0) {
