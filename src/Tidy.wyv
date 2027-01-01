@@ -51,6 +51,8 @@
 /// The same, and says in `calls` what it calls others with
 + (void)run:(Function *)f noting:(Calls *)calls;
 - (void)slots;
+/// What every call gives the same number is that number
+- (void)sameParams;
 - (void)tell:(Calls *)calls;
 - (void)mark:(Instruction *)i;
 - (void)choices;
@@ -112,7 +114,7 @@
         t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.seen = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.seenAt = [MutableDictionary dictionary]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
-        [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
+        [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
         if (n == 4 && calls) { [t tell:calls]; }
     }
 }
@@ -141,6 +143,16 @@
 - (Value *)held:(String *)key { UInteger k = self.holds[key]; return k > 0 ? self.values[k - 1] : nil; }
 - (Instruction *)maker:(Value *)v { if (v.form != LocalValue) { return nil; } UInteger k = self.madeAt[v.name]; return k > 0 ? self.made[k - 1] : nil; }
 
+- (void)sameParams
+{
+    if (self.function.spans.count != self.function.params.count) { return; }
+    for (UInteger k = 0; k < self.function.params.count; k++) {
+        Value *p = self.function.params[k]; Span s = self.function.spans[k]; Kind kind = p.type.kind; if (kind != LongKind && kind != IntKind && kind != ShortKind && kind != ByteKind) { continue; }
+        if (!s.hasLow || !s.hasHigh || s.low != s.high) { continue; }
+        UInt64 m = [Tidy mask:kind]; UInt64 n = s.low >= 0 ? (UInt64)s.low : (m - (UInt64)(-(s.low + 1))) & m;
+        [self.values addObject:[Value number:n kind:kind]]; self.valueOf[p.name] = self.values.count;
+    }
+}
 /// What was given at the calls, as it was seen on the walk
 - (void)mark:(Instruction *)i { for (UInteger n = 0; n < i.values.count; n++) { Span s = [self span:i.values[n] depth:5]; [self.given addObject:s]; } [self.callers addObject:i]; }
 - (void)tell:(Calls *)calls

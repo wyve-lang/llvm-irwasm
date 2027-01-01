@@ -4,6 +4,7 @@
 #import "IR.wyv"
 #import "Bytes.wyv"
 #import "Flow.wyv"
+#import "Tidy.wyv"
 #import "Polish.wyv"
 #import "Locals.wyv"
 
@@ -473,6 +474,19 @@
     if ([name isEqualToString:@"llvm.trap"]) { [self.out byte:0]; return YES; }
     if ([name containsString:@".with.overflow."]) { [self checked:i name:name]; return YES; }
     if ([name hasPrefix:@"llvm.threadlocal.address"] || [name hasPrefix:@"llvm.expect"]) { [self push:v[0]]; [self keep:i]; return YES; }
+    if (([name hasPrefix:@"llvm.memset"] || [name hasPrefix:@"llvm.memcpy"]) && v[2].form == NumberValue && v[2].number <= 32) {
+        // a few bytes are quicker and not much longer one by one than in the engine's own loop
+        BOOL isSet = [name hasPrefix:@"llvm.memset"]; UInt64 left = v[2].number; UInt64 at = 0; UInteger steps = 0; for (UInt64 n = left; n > 0; n -= n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1) { steps += 1; }
+        if (steps <= 4 && (!isSet || v[1].form == NumberValue)) {
+            UInt64 byte = isSet ? v[1].number & 255 : 0;
+            while (left > 0) {
+                UInt64 n = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1; Kind part = n == 8 ? LongKind : n == 4 ? IntKind : n == 2 ? ShortKind : ByteKind;
+                [self address:[v[0] plus:at]]; UInt64 extra = self.extra; if (isSet) { UInt64 all = byte * 72340172838076673; [self number:all & [Tidy mask:part] kind:part]; } else { [self address:[v[1] plus:at]]; [self load:part extra:self.extra]; }
+                [self store:part extra:extra]; at += n; left -= n;
+            }
+            return YES;
+        }
+    }
     if ([name hasPrefix:@"llvm.memcpy"] || [name hasPrefix:@"llvm.memmove"] || [name hasPrefix:@"llvm.memset"]) {
         for (UInteger n = 0; n < 3; n++) { [self push:v[n]]; if (v[n].type.kind == LongKind) { [self.out byte:0xa7]; } }
         [self.out byte:0xfc]; if ([name hasPrefix:@"llvm.memset"]) { [self.out byte:11]; [self.out byte:0]; } else { [self.out byte:10]; [self.out byte:0]; [self.out byte:0]; } return YES;

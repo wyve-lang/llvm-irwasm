@@ -22,9 +22,12 @@
 - (void)visit:(Function *)f;
 /// Which functions have a single call, and may go to where that is
 - (void)count;
+/// Parameters that nobody reads are not given either
+- (void)dropParams;
 - (BOOL)isSmall:(Function *)f;
 /// Blocks that only stop the program become one. Else the engine puts what they call into each place, among the code that is used.
 - (void)joinStops:(Function *)f;
++ (void)read:(Value *)v into:(MutableDictionary<String *, BOOL> *)isRead;
 - (Value *)copy:(Value *)v with:(Dictionary<String *, UInteger> *)given values:(Array<Value *> *)values front:(String *)front;
 /// Puts `g` where `call` is, and returns the block that goes on behind it
 - (Block *)put:(Function *)g for:(Instruction *)call behind:(Block *)before into:(MutableArray<Block *> *)out;
@@ -33,8 +36,21 @@
 @implementation Inliner
 + (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.isSingle = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread];
     // now that the numbers are known, many a check is gone: what is short by now, and calls nobody, goes in as well
-    [i count]; [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread];
+    [i count]; [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread]; [i dropParams];
 }
+- (void)dropParams
+{
+    MutableDictionary<String *, UInteger> *dropped = [MutableDictionary dictionary]; MutableArray<Places *> *which = [MutableArray array];
+    for (Function *f in self.order) {
+        if ([f.name isEqualToString:@"_start"] || f.params.count == 0) { continue; }
+        MutableDictionary<String *, BOOL> *isRead = [MutableDictionary dictionary]; for (Block *b in f.blocks) { for (Instruction *i in b.body) { for (Value *v in i.values) { [Inliner read:v into:isRead]; } } }
+        Places *none = [Places none]; for (UInteger k = f.params.count; k > 0; k--) { if (!isRead[f.params[k - 1].name]) { [none add:k - 1]; } }
+        if (none.all.count == 0) { continue; }
+        for (UInteger k in none.all) { [f.params removeObjectAtIndex:k]; } [f.spans removeAllObjects]; [which addObject:none]; dropped[f.name] = which.count;
+    }
+    for (Function *f in self.order) { for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && dropped[i.how] > 0) { for (UInteger k in which[dropped[i.how] - 1].all) { [i.values removeObjectAtIndex:k]; } } } } }
+}
++ (void)read:(Value *)v into:(MutableDictionary<String *, BOOL> *)isRead { if (v.form == LocalValue) { isRead[v.name] = YES; } for (Value *p in v.parts) { [Inliner read:p into:isRead]; } }
 - (void)count
 {
     MutableDictionary<String *, UInteger> *calls = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isOnce = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isAgain = [MutableDictionary dictionary];
