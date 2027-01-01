@@ -173,6 +173,7 @@
     for (UInteger n = 0; n < self.all.count; n++) {
         Instruction *i = self.all[n];
         if (i.name.length == 0 || self.isInside[n] || [i.op isEqualToString:@"alloca"]) { continue; }
+        if ([i.op isEqualToString:@"extractvalue"] && i.values[0].form == LocalValue) { UInteger of = self.localOf[i.values[0].name]; if (of > 0) { self.localOf[i.name] = of + i.place; continue; } }
         Kind k = [self kind:i];
         if (k == StructKind) { for (UInteger p = 0; p < i.type.parts.count; p++) { UInteger l = [self local:i.type.parts[p].kind]; if (p == 0) { self.localOf[i.name] = l + 1; } } continue; }
         if (k == RowKind) { [self wrong:@"a row as a value is not supported" at:i]; return; }
@@ -523,6 +524,7 @@
         [self store:k extra:0]; if (i.name.length > 0) { if (self.usesOf[i.name] > 0) { [self get:was]; [self keep:i]; } } return;
     }
     if (self.usesOf[i.name] == 0) { return; }
+    if ([op isEqualToString:@"extractvalue"] && i.values[0].form == LocalValue) { if (self.localOf[i.values[0].name] > 0 && self.localOf[i.name] == self.localOf[i.values[0].name] + i.place) { return; } }
     if ([self kind:i] == StructKind) {
         BOOL puts = [op isEqualToString:@"insertvalue"];
         if (!puts && ![op isEqualToString:@"load"]) { [self wrong:[String stringWithFormat:@"`%@` of a struct is not supported yet", op] at:i]; return; }

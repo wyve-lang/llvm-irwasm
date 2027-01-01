@@ -2,6 +2,18 @@
 ; 5 to 20 KB each. Given before the program, these take the place of its own, which it marks as `weak_odr`.
 
 declare i64 @llvm.cttz.i64(i64, i1)
+declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
+declare {i64, i1} @llvm.umul.with.overflow.i64(i64, i64)
+
+; `wyvec` asks by itself whether both are small, as LLVM does not. This compiler does.
+define {i64, i1} @wyve_wasi_llvm.smul.with.overflow.i64(i64 %a, i64 %b) alwaysinline {
+  %r = call {i64, i1} @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
+  ret {i64, i1} %r
+}
+define {i64, i1} @wyve_wasi_llvm.umul.with.overflow.i64(i64 %a, i64 %b) alwaysinline {
+  %r = call {i64, i1} @llvm.umul.with.overflow.i64(i64 %a, i64 %b)
+  ret {i64, i1} %r
+}
 
 ; where two differ, or `n`
 define i64 @irwasm_difference(ptr %a, ptr %b, i64 %n) {
