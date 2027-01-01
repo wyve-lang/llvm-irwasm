@@ -3,6 +3,19 @@
 
 #import "IR.wyv"
 
+/// Some blocks, by their places
+@interface Places : Object
+@property (strong) MutableArray<UInteger> *all;
++ (Places *)none;
+- (void)add:(UInteger)k;
+- (BOOL)has:(UInteger)k;
+@end
+@implementation Places
++ (Places *)none { Places *p = [[Places alloc] init]; p.all = [MutableArray array]; return p; }
+- (void)add:(UInteger)k { [self.all addObject:k]; }
+- (BOOL)has:(UInteger)k { return [self.all containsObject:k]; }
+@end
+
 @interface Flow : Object
 @property (strong) Function *function;
 @property (strong) MutableDictionary<String *, UInteger> *at;
@@ -17,6 +30,9 @@
 /// By the place in `order`: where from, and where to
 @property (strong) MutableArray<UInteger> *from;
 @property (strong) MutableArray<UInteger> *to;
+/// Of each block: what leads to it, and where it leads, each once
+@property (strong) MutableArray<Places *> *ins;
+@property (strong) MutableArray<Places *> *outs;
 @property (copy) String *why;
 + (Flow *)of:(Function *)f;
 /// The place of a label in `order`
@@ -42,13 +58,15 @@
 + (Flow *)of:(Function *)f
 {
     Flow *w = [[Flow alloc] init]; w.function = f; w.at = [MutableDictionary dictionary]; w.order = [MutableArray array]; w.number = [MutableArray array]; w.above = [MutableArray array];
-    w.isLoop = [MutableArray array]; w.isMet = [MutableArray array]; w.from = [MutableArray array]; w.to = [MutableArray array]; w.why = @"";
+    w.isLoop = [MutableArray array]; w.isMet = [MutableArray array]; w.from = [MutableArray array]; w.to = [MutableArray array]; w.ins = [MutableArray array]; w.outs = [MutableArray array]; w.why = @"";
     MutableArray<BOOL> *seen = [MutableArray array]; MutableArray<UInteger> *late = [MutableArray array];
     for (UInteger i = 0; i < f.blocks.count; i++) { w.at[f.blocks[i].name] = i + 1; [seen addObject:NO]; [w.number addObject:0]; }
     [w visit:0 seen:seen into:late];
     if (w.why.length > 0) { return w; }
     for (UInteger i = late.count; i > 0; i--) { [w.order addObject:late[i - 1]]; w.number[late[i - 1]] = w.order.count; [w.above addObject:0]; [w.isLoop addObject:NO]; [w.isMet addObject:NO]; }
     for (UInteger k = 0; k < w.order.count; k++) { Instruction *last = [w block:k].body.lastObject; for (String *l in last.labels) { [w.from addObject:k]; [w.to addObject:[w place:l]]; } }
+    for (UInteger k = 0; k < w.order.count; k++) { [w.ins addObject:[Places none]]; [w.outs addObject:[Places none]]; }
+    for (UInteger e = 0; e < w.to.count; e++) { UInteger a = w.from[e]; UInteger b = w.to[e]; if (![w.ins[b] has:a]) { [w.ins[b] add:a]; [w.outs[a] add:b]; } }
     // what is above each, until nothing changes any more
     MutableArray<BOOL> *known = [MutableArray array]; for (UInteger k = 0; k < w.order.count; k++) { [known addObject:k == 0]; }
     BOOL changes = YES;
@@ -56,9 +74,9 @@
         changes = NO;
         for (UInteger k = 1; k < w.order.count; k++) {
             UInteger best = 0; BOOL any = NO;
-            for (UInteger e = 0; e < w.to.count; e++) {
-                if (w.to[e] != k || !known[w.from[e]]) { continue; }
-                UInteger a = w.from[e];
+            for (UInteger p in w.ins[k].all) {
+                if (!known[p]) { continue; }
+                UInteger a = p;
                 if (!any) { best = a; any = YES; continue; }
                 while (a != best) { if (a > best) { a = w.above[a]; } else { best = w.above[best]; } }
             }

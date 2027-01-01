@@ -3,6 +3,8 @@
 // runs once, as `main`, is never translated well.
 
 #import "IR.wyv"
+#import "Flow.wyv"
+#import "Tidy.wyv"
 
 @interface Inliner : Object
 @property (strong) Module *module;
@@ -55,7 +57,7 @@
     }
     // a block that was cut in two is left from its second part
     for (Block *b in out) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { for (UInteger k = 0; k < i.labels.count; k++) { UInteger e = endOf[i.labels[k]]; if (e > 0) { i.labels[k] = ends[e - 1]; } } } } }
-    f.blocks = out; [self joinStops:f]; self.state[f.name] = 2;
+    f.blocks = out; [self joinStops:f]; [Tidy run:f]; self.state[f.name] = 2;
 }
 - (void)joinStops:(Function *)f
 {

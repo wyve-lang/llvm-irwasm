@@ -24,6 +24,15 @@
 @property (strong) Needs *needs;
 @property (strong) Flow *flow;
 @property (strong) Bytes *out;
+/// The last `local.set`: where it is, where it ends, and of which local, and 1
+@property UInteger setAt;
+@property UInteger setEnd;
+@property UInteger setLocal;
+/// How often each local is named, and its last number
+@property (strong) MutableArray<UInteger> *usedTimes;
+@property (strong) MutableArray<UInteger> *numbers;
+@property (strong) Bytes *rows;
+@property UInteger rowCount;
 /// The first local of each value, and 1
 @property (strong) MutableDictionary<String *, UInteger> *localOf;
 /// The type of each local that is no parameter, and how many parameters there are
@@ -58,10 +67,14 @@
 - (UInteger)local:(Kind)k;
 - (UInteger)spare:(Kind)k not:(UInteger)other;
 - (void)collect;
+- (void)count:(Value *)v;
 - (void)place;
 - (BOOL)mayMove:(Instruction *)a over:(Instruction *)b;
 + (BOOL)writes:(Instruction *)i;
 - (BOOL)isPure:(Instruction *)i;
+- (UInteger)numbered:(UInteger)local;
+- (void)arrange;
+- (void)code;
 - (void)get:(UInteger)local;
 - (void)set:(UInteger)local;
 - (void)push:(Value *)v;
@@ -107,7 +120,7 @@
 {
     Body *b = [[Body alloc] init]; b.module = m; b.function = f; b.needs = needs; b.out = [[Bytes alloc] init]; b.flow = [Flow of:f];
     b.localOf = [MutableDictionary dictionary]; b.kinds = [MutableArray array]; b.slotOf = [MutableDictionary dictionary]; b.roomOf = [MutableDictionary dictionary]; b.all = [MutableArray array];
-    b.madeAt = [MutableDictionary dictionary]; b.usesOf = [MutableDictionary dictionary]; b.isInside = [MutableArray array]; b.open = [MutableArray array]; b.spareKinds = [MutableArray array]; b.spareLocals = [MutableArray array];
+    b.madeAt = [MutableDictionary dictionary]; b.usesOf = [MutableDictionary dictionary]; b.isInside = [MutableArray array]; b.open = [MutableArray array]; b.spareKinds = [MutableArray array]; b.spareLocals = [MutableArray array]; b.usedTimes = [MutableArray array]; b.numbers = [MutableArray array];
     return b;
 }
 - (void)wrong:(String *)why at:(Instruction *)i { [self.module wrong:[String stringWithFormat:@"in `%@`: %@", self.function.name, why] line:i ? i.line : 0]; }
@@ -118,6 +131,8 @@
     UInteger n = [self local:k]; [self.spareKinds addObject:k]; [self.spareLocals addObject:n]; return n;
 }
 
+/// Also what stands inside of a struct
+- (void)count:(Value *)v { if (v.form == LocalValue) { self.usesOf[v.name] += 1; } for (Value *p in v.parts) { [self count:p]; } }
 - (void)collect
 {
     for (Value *p in self.function.params) {
@@ -127,7 +142,7 @@
     for (UInteger k = 0; k < self.flow.order.count; k++) {
         for (Instruction *i in [self.flow block:k].body) {
             [self.all addObject:i]; [self.isInside addObject:NO]; if (i.name.length > 0) { self.madeAt[i.name] = self.all.count; }
-            for (Value *v in i.values) { if (v.form == LocalValue) { self.usesOf[v.name] += 1; } }
+            for (Value *v in i.values) { [self count:v]; }
         }
     }
     // which variables are looked at other than by a load or a store of all of it: asked once for all
@@ -177,10 +192,12 @@
 /// Which values stand inside of an expression. From the end of each block on: then it is known where the one who uses it stands.
 - (void)place
 {
-    UInteger first = 0;
+    UInteger first = 0; MutableDictionary<String *, UInteger> *leaves = [MutableDictionary dictionary];
+    for (Instruction *i in self.all) { if ([i.op isEqualToString:@"phi"] && i.type.kind != StructKind && self.usesOf[i.name] > 0) { for (UInteger n = 0; n < i.values.count; n++) { if (i.values[n].form == LocalValue && self.flow.at[i.labels[n]] > 0) { leaves[i.values[n].name] = self.flow.at[i.labels[n]]; } } } }
     for (UInteger k = 0; k < self.flow.order.count; k++) {
         UInteger count = [self.flow block:k].body.count; MutableArray<UInteger> *spot = [MutableArray array]; MutableDictionary<String *, UInteger> *user = [MutableDictionary dictionary];
         for (UInteger n = 0; n < count; n++) { [spot addObject:first + n]; }
+        for (Instruction *i in [self.flow block:k].body) { if (i.name.length > 0) { if (leaves[i.name] == self.flow.order[k] + 1) { user[i.name] = count; } } }
         for (UInteger n = count; n > 0; n--) {
             UInteger at = first + n - 1; Instruction *i = self.all[at];
             BOOL mayBe = i.name.length > 0 && [self isPure:i] && [self kind:i] != StructKind; if (mayBe) { mayBe = self.usesOf[i.name] == 1 && user[i.name] > 0; }
@@ -197,8 +214,31 @@
     }
 }
 
-- (void)get:(UInteger)local { [self.out byte:0x20]; [self.out count:local]; }
-- (void)set:(UInteger)local { [self.out byte:0x21]; [self.out count:local]; }
+/// The second time, each has its last number
+- (UInteger)numbered:(UInteger)local { while (self.usedTimes.count <= local) { [self.usedTimes addObject:0]; } self.usedTimes[local] += 1; return self.numbers.count > local ? self.numbers[local] : local; }
+/// Those of one type side by side, and in each of them the most used first: both makes the code shorter
+- (void)arrange
+{
+    [self.numbers removeAllObjects]; for (UInteger n = 0; n < self.given + self.kinds.count; n++) { [self.numbers addObject:n]; }
+    UInteger next = self.given; self.rows = [[Bytes alloc] init]; self.rowCount = 0; while (self.usedTimes.count < self.numbers.count) { [self.usedTimes addObject:0]; }
+    for (Kind type in @[IntKind, LongKind, FloatKind, DoubleKind]) {
+        MutableArray<UInteger> *of = [MutableArray array]; for (UInteger n = 0; n < self.kinds.count; n++) { if ([Body typeOf:self.kinds[n]] == [Body typeOf:type] && self.usedTimes[self.given + n] > 0) { [of addObject:self.given + n]; } }
+        if (of.count == 0) { continue; }
+        self.rowCount += 1; [self.rows count:of.count]; [self.rows byte:[Body typeOf:type]]; UInteger from = next;
+        // the order matters only where a number needs a second byte
+        if (self.given + self.kinds.count > 128) { for (UInteger n in of) { if (self.usedTimes[n] > 2) { self.numbers[n] = next; next += 1; } } for (UInteger n in of) { if (self.usedTimes[n] <= 2) { self.numbers[n] = next; next += 1; } } }
+        else { for (UInteger n in of) { self.numbers[n] = next; next += 1; } }
+        if (next != from + of.count) { [self wrong:@"the locals do not add up" at:nil]; }
+    }
+}
+- (void)get:(UInteger)given
+{
+    UInteger local = [self numbered:given];
+    // what was just put there is still at hand
+    if (self.setEnd == self.out.all.count && self.setLocal == local + 1) { self.out.all[self.setAt] = 0x22; self.setLocal = 0; return; }
+    [self.out byte:0x20]; [self.out count:local];
+}
+- (void)set:(UInteger)given { UInteger local = [self numbered:given]; self.setAt = self.out.all.count; [self.out byte:0x21]; [self.out count:local]; self.setEnd = self.out.all.count; self.setLocal = local + 1; }
 - (void)zero:(Kind)k { [self number:0 kind:k]; }
 - (void)number:(UInt64)n kind:(Kind)k
 {
@@ -531,16 +571,21 @@
     if (!self.flow.isLoop[k]) { [self within:k behind:met from:0]; return; }
     [self.out byte:0x03]; [self.out byte:0x40]; [self.open addObject:k + 1]; [self within:k behind:met from:0]; [self.out byte:0x0b]; [self.open removeLastObject];
 }
+- (void)code
+{
+    if (self.room > 0) { [self.out byte:0x23]; [self.out count:0]; [self number:self.room kind:IntKind]; [self.out byte:0x6b]; [self set:self.base]; [self get:self.base]; [self.out byte:0x24]; [self.out count:0]; }
+    [self tree:0]; [self.out byte:0]; [self.out byte:0x0b];
+}
 - (Bytes *)written
 {
     if (self.function.why.length > 0) { [self.module wrong:[String stringWithFormat:@"in `%@`: %@", self.function.name, self.function.why] line:0]; return self.out; }
     if (self.flow.why.length > 0) { [self wrong:self.flow.why at:nil]; return self.out; }
     [self collect]; if (self.module.why.length > 0) { return self.out; }
-    if (self.room > 0) { [self.out byte:0x23]; [self.out count:0]; [self number:self.room kind:IntKind]; [self.out byte:0x6b]; [self set:self.base]; [self get:self.base]; [self.out byte:0x24]; [self.out count:0]; }
-    [self tree:0]; [self.out byte:0]; [self.out byte:0x0b];
+    // once to learn which locals there are, and once more with their last numbers
+    [self code]; if (self.module.why.length > 0) { return self.out; }
+    [self arrange]; self.out = [[Bytes alloc] init]; self.setLocal = 0; [self code];
     if (self.needs.why.length > 0) { [self wrong:self.needs.why at:nil]; }
-    Bytes *all = [[Bytes alloc] init]; Bytes *locals = [[Bytes alloc] init]; UInteger rows = 0; UInteger n = 0;
-    while (n < self.kinds.count) { UInteger m = n; while (m < self.kinds.count && [Body typeOf:self.kinds[m]] == [Body typeOf:self.kinds[n]]) { m += 1; } [locals count:m - n]; [locals byte:[Body typeOf:self.kinds[n]]]; rows += 1; n = m; }
-    [all count:rows]; [all add:locals]; [all add:self.out]; return all;
+    Bytes *all = [[Bytes alloc] init];
+    [all count:self.rowCount]; [all add:self.rows]; [all add:self.out]; return all;
 }
 @end
