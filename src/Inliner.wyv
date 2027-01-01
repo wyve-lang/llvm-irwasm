@@ -19,6 +19,8 @@
 @property (strong) MutableArray<Function *> *order;
 /// Goes down from `main`: what a function is called with is known once all who call it are done
 - (void)spread;
+/// By the name of a function, a `#` and the place of a parameter: the number that everybody gives it, where what calls itself hands on its own, and 1. Nothing where they differ
+- (MutableDictionary<String *, UInt64> *)constants;
 + (void)run:(Module *)m from:(Function *)first;
 - (void)visit:(Function *)f;
 /// Which functions have a single call, and may go to where that is
@@ -78,11 +80,17 @@
 {
     MutableDictionary<String *, BOOL> *isDone = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isLate = [MutableDictionary dictionary];
     for (UInteger n = self.order.count; n > 0; n--) { Function *f = self.order[n - 1]; isDone[f.name] = YES; for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && isDone[i.how]) { isLate[i.how] = YES; } } } }
-    Calls *calls = [Calls none];
+    Calls *calls = [Calls none]; MutableDictionary<String *, UInt64> *same = [self constants];
     for (UInteger n = self.order.count; n > 0; n--) {
         Function *f = self.order[n - 1]; [f.spans removeAllObjects];
         // nothing is said of one that calls itself, or is called by what comes only now
         if (n < self.order.count && !isLate[f.name]) { for (UInteger k = 0; k < f.params.count; k++) { UInteger at = calls.at[[String stringWithFormat:@"%@#%zu", f.name, k]]; Span s = {NO, NO, 0, 0}; if (at > 0) { s = calls.spans[at - 1]; } [f.spans addObject:s]; } }
+        if (n < self.order.count) {
+            for (UInteger k = 0; k < f.params.count; k++) {
+                UInt64 c = same[[String stringWithFormat:@"%@#%zu", f.name, k]]; if (c == 0) { continue; }
+                while (f.spans.count < f.params.count) { Span none = {NO, NO, 0, 0}; [f.spans addObject:none]; } Int64 x = (Int64)(c - 1); Span s = {YES, YES, x, x}; f.spans[k] = s;
+            }
+        }
         [self mark:f]; [Tidy run:f noting:calls];
     }
 }
@@ -99,6 +107,32 @@
         }
     }
     f.isReading = isReading; f.isEnd = isEnd;
+}
+- (MutableDictionary<String *, UInt64> *)constants
+{
+    MutableDictionary<String *, UInt64> *same = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *differs = [MutableDictionary dictionary]; BOOL again = YES;
+    // it begins with what is surely given, and takes back what turns out to differ, until nothing changes
+    while (again) {
+        again = NO;
+        for (Function *f in self.order) {
+            MutableDictionary<String *, UInteger> *own = [MutableDictionary dictionary]; for (UInteger k = 0; k < f.params.count; k++) { own[f.params[k].name] = k + 1; }
+            for (Block *b in f.blocks) {
+                for (Instruction *i in b.body) {
+                    if (![i.op isEqualToString:@"call"] || [i.how hasPrefix:@"llvm."]) { continue; }
+                    for (UInteger k = 0; k < i.values.count; k++) {
+                        String *key = [String stringWithFormat:@"%@#%zu", i.how, k]; if (differs[key]) { continue; }
+                        Value *v = i.values[k]; UInt64 c = 0; BOOL isIt = v.form == NumberValue && v.number < 1073741824 && v.type.kind != FloatKind && v.type.kind != DoubleKind && v.type.kind != PointerKind;
+                        if (isIt) { c = v.number + 1; }
+                        else if (v.form == LocalValue && v.offset == 0) {
+                            UInteger p = own[v.name]; if (p > 0) { String *from = [String stringWithFormat:@"%@#%zu", f.name, p - 1]; if (!differs[from]) { c = same[from]; if (c == 0) { continue; } isIt = YES; } }
+                        }
+                        if (isIt && same[key] == 0) { same[key] = c; again = YES; } else if (!isIt || same[key] != c) { differs[key] = YES; same[key] = 0; again = YES; }
+                    }
+                }
+            }
+        }
+    }
+    return same;
 }
 /// What only moves a variable to or from the stack is free
 - (BOOL)isSmall:(Function *)f

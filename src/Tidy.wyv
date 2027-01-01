@@ -184,7 +184,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 {
     if (self.function.spans.count != self.function.params.count) { return; }
     for (UInteger k = 0; k < self.function.params.count; k++) {
-        Value *p = self.function.params[k]; Span s = self.function.spans[k]; Kind kind = p.type.kind; if (kind != LongKind && kind != IntKind && kind != ShortKind && kind != ByteKind) { continue; }
+        Value *p = self.function.params[k]; Span s = self.function.spans[k]; Kind kind = p.type.kind; if (kind != LongKind && kind != IntKind && kind != ShortKind && kind != ByteKind && kind != BitKind) { continue; }
         if (!s.hasLow || !s.hasHigh || s.low != s.high) { continue; }
         UInt64 m = [Tidy mask:kind]; UInt64 n = s.low >= 0 ? (UInt64)s.low : (m - (UInt64)(-(s.low + 1))) & m;
         [self.values addObject:[Value number:n kind:kind]]; self.valueOf[p.name] = self.values.count;
