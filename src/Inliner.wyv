@@ -128,7 +128,7 @@
         String *key = @""; if (n == 2) { Instruction *c = b.body[0]; if (![c.op isEqualToString:@"call"] || c.values.count > 0) { continue; } key = c.how; }
         if (stopAt[key] == 0) { stopAt[key] = k + 1; } else { toOf[b.name] = stopAt[key]; }
     }
-    for (Block *b in f.blocks) { Instruction *e = b.body.lastObject; for (UInteger k = 0; k < e.labels.count; k++) { UInteger to = toOf[e.labels[k]]; if (to > 0) { e.labels[k] = f.blocks[to - 1].name; } } }
+    for (Block *b in f.blocks) { if (b.body.count == 0) { continue; } Instruction *e = b.body.lastObject; for (UInteger k = 0; k < e.labels.count; k++) { UInteger to = toOf[e.labels[k]]; if (to > 0) { e.labels[k] = f.blocks[to - 1].name; } } }
 }
 - (Value *)copy:(Value *)v with:(Dictionary<String *, UInteger> *)given values:(Array<Value *> *)values front:(String *)front
 {

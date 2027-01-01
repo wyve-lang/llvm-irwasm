@@ -321,3 +321,52 @@ trap:
   call void @wyve_stop()
   unreachable
 }
+
+; Dictionaries look at eight slots at a time: four bytes that are more than 0 where one is taken, and four that say something of the key. The one with the key `h`;
+; where there is none 0, and 2^32 if the last slot is free
+define i64 @wyve_eight(ptr %s, i64 %h) {
+  %h32 = trunc i64 %h to i32
+  br label %each
+each:
+  %k = phi i32 [ 0, %0 ], [ %k.next, %other ]
+  %at = getelementptr i8, ptr %s, i32 %k
+  %key.at = getelementptr i8, ptr %at, i32 4
+  %key = load i32, ptr %key.at, align 4
+  %n = load i32, ptr %at, align 4
+  %same = icmp eq i32 %key, %h32
+  %is = icmp ne i32 %n, 0
+  %both = and i1 %same, %is
+  br i1 %both, label %found, label %other
+other:
+  %k.next = add i32 %k, 8
+  %more = icmp ult i32 %k.next, 64
+  br i1 %more, label %each, label %none
+found:
+  %w = zext i32 %n to i64
+  br label %none
+none:
+  %r = phi i64 [ %w, %found ], [ 0, %other ]
+  %last.at = getelementptr i8, ptr %s, i32 56
+  %last = load i64, ptr %last.at, align 8
+  %free = icmp eq i64 %last, 0
+  %end = select i1 %free, i64 4294967296, i64 0
+  %all = or i64 %r, %end
+  ret i64 %all
+}
+; How many of the eight are taken
+define i64 @wyve_eight_taken(ptr %s) {
+  br label %each
+each:
+  %k = phi i32 [ 0, %0 ], [ %k.next, %each ]
+  %c = phi i64 [ 0, %0 ], [ %c.next, %each ]
+  %at = getelementptr i8, ptr %s, i32 %k
+  %n = load i32, ptr %at, align 4
+  %is = icmp ne i32 %n, 0
+  %one = zext i1 %is to i64
+  %c.next = add i64 %c, %one
+  %k.next = add i32 %k, 8
+  %more = icmp ult i32 %k.next, 64
+  br i1 %more, label %each, label %end
+end:
+  ret i64 %c.next
+}

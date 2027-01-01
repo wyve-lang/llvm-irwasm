@@ -48,7 +48,8 @@
 - (Block *)block:(UInteger)k { return self.function.blocks[self.order[k]]; }
 - (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out
 {
-    seen[b] = YES; Instruction *last = self.function.blocks[b].body.lastObject;
+    seen[b] = YES; if (self.function.blocks[b].body.count == 0) { self.why = [String stringWithFormat:@"`%@`: the block `%%%@` has nothing in it", self.function.name, self.function.blocks[b].name]; return; }
+    Instruction *last = self.function.blocks[b].body.lastObject;
     for (UInteger i = last.labels.count; i > 0; i--) {
         UInteger k = self.at[last.labels[i - 1]];
         if (k == 0) { self.why = [String stringWithFormat:@"there is no block `%%%@`", last.labels[i - 1]]; return; }

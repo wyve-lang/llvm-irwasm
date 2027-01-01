@@ -533,8 +533,11 @@
     if ([op isEqualToString:@"store"]) {
         Value *p = i.values[1];
         if (p.form == LocalValue) { UInteger s = self.slotOf[p.name]; if (s > 0) { [self push:i.values[0]]; [self set:s - 1]; return; } }
+        // a whole row at once: only of zeroes
+        if (i.type.kind == RowKind && i.values[0].form == NothingValue) { [self push:p]; [self number:0 kind:IntKind]; [self number:(UInt64)[i.type size] kind:IntKind]; [self.out byte:0xfc]; [self.out byte:0x0b]; [self.out byte:0]; return; }
         UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1;
         for (UInteger n = 0; n < parts; n++) {
+            if ((i.type.kind == StructKind ? i.type.parts[n].kind : i.type.kind) == RowKind) { [self wrong:@"a row as a value is not supported" at:i]; return; }
             [self address:p]; UInt64 extra = self.extra + (i.type.kind == StructKind ? [i.type start:n] : 0); [self push:i.values[0] part:n];
             [self store:i.type.kind == StructKind ? i.type.parts[n].kind : i.type.kind extra:extra];
         }
