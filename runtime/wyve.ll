@@ -256,3 +256,44 @@ zero:
   ret i64 0
 }
 declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
+
+; A whole number of either sign. How far it is from 0 always fits into 64 bits without a sign, also for the least one
+define i64 @Wyve$Output_spell_size_integer_(ptr %text, i64 %size, i64 %value) {
+  %minus = icmp slt i64 %value, 0
+  %other = sub i64 0, %value
+  %far = select i1 %minus, i64 %other, i64 %value
+  %from = call i64 @Wyve$Output_spell_size_digits_minus_(ptr %text, i64 %size, i64 %far, i1 zeroext %minus)
+  ret i64 %from
+}
+
+; No text in this memory is longer than 32 bits say
+define i64 @wyve_wasi_write(i32 %fd, ptr %from, i64 %n) alwaysinline {
+  %n32 = trunc i64 %n to i32
+  %r = call i32 @write(i32 %fd, ptr %from, i32 %n32)
+  %r64 = sext i32 %r to i64
+  ret i64 %r64
+}
+
+; Text goes to what is collected; where that is full, or nothing is collected, what is there is written first
+define void @Wyve$Output_print_(ptr %text, i64 %n) {
+  %used = load i64, ptr @wyve_out_used
+  %then = add i64 %used, %n
+  %fits = icmp ule i64 %then, 65536
+  br i1 %fits, label %add, label %full
+full:
+  call void @wyve_out_flush()
+  %used2 = load i64, ptr @wyve_out_used
+  %then2 = add i64 %used2, %n
+  %fits2 = icmp ule i64 %then2, 65536
+  br i1 %fits2, label %add, label %now
+now:
+  call void @wyve_out_write(ptr %text, i64 %n)
+  ret void
+add:
+  %at = phi i64 [ %used, %0 ], [ %used2, %full ]
+  %end = phi i64 [ %then, %0 ], [ %then2, %full ]
+  %to = getelementptr inbounds i8, ptr @wyve_out, i64 %at
+  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %text, i64 %n, i1 false)
+  store i64 %end, ptr @wyve_out_used
+  ret void
+}

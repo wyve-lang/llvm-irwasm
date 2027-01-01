@@ -94,6 +94,18 @@
         }
         before = last; last = k;
     }
+    // nothing before the `else`: turned around, it needs none. And nothing is behind what has left
+    UInteger was = count;
+    for (UInteger k = 0; k < count; k++) {
+        if (p.isGone[k]) { continue; }
+        UInt64 op = [p op:k];
+        if (op == 0x04 && was < count) {
+            UInteger n = [p next:k];
+            if ([p op:n] == 0x05) { if ([p op:was] == 0x45) { UInteger v = was; BOOL asks = NO; while (v > 0) { v -= 1; if (!p.isGone[v]) { asks = YES; break; } } if (asks) { p.isGone[was] = YES; p.isGone[n] = YES; was = k; continue; } } else if ([p turn:was]) { p.isGone[n] = YES; } }
+        }
+        if (op == 0 && was < count) { UInt64 o = [p op:was]; if (o == 0 || o == 0x0c || o == 0x0f) { p.isGone[k] = YES; continue; } }
+        was = k;
+    }
     // an `else` with nothing behind it
     for (UInteger k = 0; k < count; k++) { if (!p.isGone[k] && [p op:k] == 0x05) { if ([p op:[p next:k]] == 0x0b) { p.isGone[k] = YES; } } }
     // nothing comes to the end of one that has left already, and one that gives nothing may come there
