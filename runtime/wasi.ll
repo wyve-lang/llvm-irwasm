@@ -327,7 +327,7 @@ done:
   ret void
 }
 
-; The same piece if it has the room. The last of all only gets longer where it is: what grows step by step is not copied, and leaves nothing behind.
+; The same piece if it has the room, without what is more than 1 KB too much. The last of all only gets longer where it is: what grows step by step is not copied, and leaves nothing behind.
 define ptr @realloc(ptr %p, i32 %n) {
   %none = icmp eq ptr %p, null
   br i1 %none, label %new, label %old
@@ -344,6 +344,18 @@ fine:
   %fits = icmp ule i32 %want, %all
   br i1 %fits, label %same, label %more
 same:
+  ; what is left of a large one can be used for something else
+  %over = sub i32 %all, %want
+  %worth = icmp ugt i32 %over, 1040
+  br i1 %worth, label %split, label %keeps
+split:
+  store i32 %want, ptr %head
+  %h.n = ptrtoint ptr %head to i32
+  %cut = add i32 %h.n, %want
+  %tail = inttoptr i32 %cut to ptr
+  call void @heap_give(ptr %tail, i32 %over)
+  br label %keeps
+keeps:
   ret ptr %p
 more:
   %from = ptrtoint ptr %head to i32
@@ -373,28 +385,72 @@ no:
 }
 declare void @llvm.memcpy.p0.p0.i32(ptr, ptr, i32, i1)
 
-; `free` cannot take one of these back: Wyve keeps what it gets here
+; `free` cannot take one of these back: Wyve keeps what it gets here. It comes from what was given back, if there is a place with enough room
 define i32 @posix_memalign(ptr %out, i32 %align, i32 %n) {
-  %at = call ptr @heap_top()
-  %from = ptrtoint ptr %at to i32
   %less = sub i32 %align, 1
-  %up = add i32 %from, %less
   %mask = xor i32 %less, -1
-  %start = and i32 %up, %mask
   %round = add i32 %n, 15
   %whole = and i32 %round, -16
+  br label %ask
+ask:
+  %p = phi ptr [ @heap_large, %0 ], [ %q, %on ]
+  %q.at = getelementptr i8, ptr %p, i32 4
+  %q = load ptr, ptr %q.at
+  %none = icmp eq ptr %q, null
+  br i1 %none, label %new, label %see
+see:
+  %q.n = ptrtoint ptr %q to i32
+  %has = load i32, ptr %q
+  %q.end = add i32 %q.n, %has
+  %q.up = add i32 %q.n, %less
+  %q.start = and i32 %q.up, %mask
+  %q.to = add i32 %q.start, %whole
+  %fits = icmp ule i32 %q.to, %q.end
+  br i1 %fits, label %cut, label %on
+on:
+  br label %ask
+cut:
+  %q.next.at = getelementptr i8, ptr %q, i32 4
+  %q.next = load ptr, ptr %q.next.at
+  store ptr %q.next, ptr %q.at
+  br label %sides
+new:
+  %at = call ptr @heap_top()
+  %from = ptrtoint ptr %at to i32
+  %up = add i32 %from, %less
+  %start = and i32 %up, %mask
   %to = add i32 %start, %whole
   %over = icmp ult i32 %to, %from
-  br i1 %over, label %no, label %ask
-ask:
+  br i1 %over, label %no, label %reach
+reach:
   %got = call i1 @heap_reach(i32 %to)
-  br i1 %got, label %yes, label %no
-yes:
+  br i1 %got, label %top, label %no
+top:
   call void @heap_to(i32 %to)
-  store i32 %start, ptr %out
+  br label %sides
+sides:
+  ; what lies before and behind it can be used for something else
+  %b = phi i32 [ %q.n, %cut ], [ %from, %top ]
+  %s = phi i32 [ %q.start, %cut ], [ %start, %top ]
+  %e = phi i32 [ %q.to, %cut ], [ %to, %top ]
+  %z = phi i32 [ %q.end, %cut ], [ %to, %top ]
+  call void @heap_side(i32 %b, i32 %s)
+  call void @heap_side(i32 %e, i32 %z)
+  store i32 %s, ptr %out
   ret i32 0
 no:
   ret i32 12
+}
+define void @heap_side(i32 %a, i32 %b) {
+  %size = sub i32 %b, %a
+  %worth = icmp ugt i32 %size, 1040
+  br i1 %worth, label %give, label %done
+give:
+  %p = inttoptr i32 %a to ptr
+  call void @heap_give(ptr %p, i32 %size)
+  br label %done
+done:
+  ret void
 }
 
 define i32 @strlen(ptr %s) {
