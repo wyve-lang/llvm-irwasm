@@ -167,6 +167,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 /// What it is at first: nothing where all bytes are 0
 @property (strong) MutableArray<Byte> *bytes;
 @property UInteger alignment;
+/// It never changes, and nobody asks where it is: another one with the same bytes can take its place
+@property BOOL isText;
 @property UInteger address;
 @property BOOL isUsed;
 + (Global *)named:(String *)name;

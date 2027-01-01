@@ -27,6 +27,7 @@
 - (BOOL)reaches:(String *)name;
 /// A program that never gives memory back needs no lists of free pieces: `f.only` takes the place of `f`
 - (void)settle;
++ (UInteger)find:(Array<Byte> *)part in:(Array<Byte> *)all;
 - (void)find:(String *)name from:(Function *)f line:(UInteger)line;
 - (void)look:(Value *)v;
 - (UInteger)type:(Function *)f;
@@ -83,6 +84,12 @@
     Global *g = [self.module global:v.name]; if (g) { g.isUsed = YES; return; }
     [self.module wrong:[String stringWithFormat:@"the address of `%@`: only data has one so far", v.name] line:0];
 }
+/// Where `part` begins in `all`, or the end of `all`
++ (UInteger)find:(Array<Byte> *)part in:(Array<Byte> *)all
+{
+    for (UInteger k = 0; k + part.count <= all.count; k++) { UInteger n = 0; while (n < part.count && all[k + n] == part[n]) { n += 1; } if (n == part.count) { return k; } }
+    return all.count;
+}
 - (UInteger)type:(Function *)f
 {
     Bytes *b = [[Bytes alloc] init]; [b byte:0x60]; Bytes *given = [[Bytes alloc] init]; for (Value *p in f.params) { if (p.type.kind == StructKind) { for (Type *t in p.type.parts) { [given byte:[Body typeOf:t.kind]]; } } else { [given byte:[Body typeOf:p.type.kind]]; } }
@@ -105,12 +112,31 @@
     if (m.why.length > 0) { return file; }
     UInteger count = 0; for (Function *f in self.system) { count += 1; self.needs.functionAt[f.name] = count; } for (Function *f in self.own) { count += 1; self.needs.functionAt[f.name] = count; }
 
-    UInteger at = 131072; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0;
+    // short texts first, each only once, also where it is a part of another: the long ones before those that may be in them
+    UInteger at = 131072; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0; MutableArray<Byte> *texts = [MutableArray array];
+    for (UInteger round = 0; round < 3; round++) {
+        for (Global *g in m.globals) {
+            UInteger size = [g.type size]; if (!g.isUsed || !g.isText || g.alignment > 1 || size > 128 || (size > 15 ? 0 : size > 3 ? 1 : 2) != round) { continue; }
+            MutableArray<Byte> *b = [MutableArray array]; [b addObjectsFromArray:g.bytes]; while (b.count < size) { [b addObject:0]; }
+            UInteger k = texts.count < 16384 ? [Linker find:b in:texts] : texts.count; g.address = at + k; if (k == texts.count) { [texts addObjectsFromArray:b]; }
+        }
+    }
+    Bytes *piece = [[Bytes alloc] init]; [piece.all addObjectsFromArray:texts]; UInteger from = at; at += texts.count;
     for (Global *g in m.globals) {
         if (!g.isUsed || [g.name isEqualToString:@"__heap_base"]) { continue; }
-        UInteger a = MAX(g.alignment, (UInteger)1); at = (at + a - 1) / a * a; g.address = at; self.needs.addressOf[g.name] = at; at += [g.type size];
-        if (g.bytes.count > 0) { pieces += 1; [data byte:0]; [data byte:0x41]; [data whole:(Int64)g.address]; [data byte:0x0b]; [data count:g.bytes.count]; [data.all addObjectsFromArray:g.bytes]; }
+        if (g.address == 0) {
+            UInteger a = MAX(g.alignment, (UInteger)1); at = (at + a - 1) / a * a; g.address = at; at += [g.type size];
+            // the next one goes on in the same piece unless much lies between that is 0
+            if (g.bytes.count > 0) {
+                UInteger end = from + piece.all.count;
+                if (g.address - end > 8 && piece.all.count > 0) { pieces += 1; [data byte:0]; [data byte:0x41]; [data whole:(Int64)from]; [data byte:0x0b]; [data count:piece.all.count]; [data add:piece]; [piece.all removeAllObjects]; }
+                if (piece.all.count == 0) { from = g.address; } while (from + piece.all.count < g.address) { [piece byte:0]; }
+                [piece.all addObjectsFromArray:g.bytes];
+            }
+        }
+        self.needs.addressOf[g.name] = g.address;
     }
+    if (piece.all.count > 0) { pieces += 1; [data byte:0]; [data byte:0x41]; [data whole:(Int64)from]; [data byte:0x0b]; [data count:piece.all.count]; [data add:piece]; }
     at = (at + 15) / 16 * 16; self.needs.addressOf[@"__heap_base"] = at;
 
     Bytes *imports = [[Bytes alloc] init]; [imports count:self.system.count]; for (Function *f in self.system) { UInteger t = [self type:f]; [imports text:f.module]; [imports text:f.symbol]; [imports byte:0]; [imports count:t]; }

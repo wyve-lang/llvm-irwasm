@@ -198,8 +198,9 @@
 /// `@x = … global type value, align n`
 - (void)global:(String *)name
 {
-    Global *g = [Global named:name]; [self expect:'=']; [self advice];
-    if (![self takeWord:@"global"] && ![self takeWord:@"constant"]) { [self wrong:[String stringWithFormat:@"`%@` is not supported here", [self word].text]]; return; }
+    Global *g = [Global named:name]; [self expect:'=']; UInteger from = self.at; [self advice];
+    for (UInteger k = from; k < self.at; k++) { if ([self.words[k].text isEqualToString:@"unnamed_addr"]) { g.isText = YES; } }
+    if ([self takeWord:@"global"]) { g.isText = NO; } else if (![self takeWord:@"constant"]) { [self wrong:[String stringWithFormat:@"`%@` is not supported here", [self word].text]]; return; }
     g.type = [self type]; g.alignment = [g.type alignment];
     if (self.at < self.words.count && ![self isSign:',']) {
         Value *v = [self value:g.type]; [self bytes:v into:g.bytes]; BOOL any = NO; for (Byte b in g.bytes) { if (b != 0) { any = YES; } } if (!any) { [g.bytes removeAllObjects]; }

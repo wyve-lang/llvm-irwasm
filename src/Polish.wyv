@@ -76,6 +76,8 @@
         if (op == 0x45 && last < count) {
             // not (a < b) is a >= b; not not x, where only a jump asks, is x
             UInteger n = [p next:k]; UInt64 then = [p op:n]; BOOL asks = then == 0x04 || then == 0x0d;
+            // is anything left of the upper bits? They fit into 32 bits, and a jump asks just that
+            if ([p op:last] == 0x50 && asks && before < count) { if ([p op:before] == 0x88) { UInteger by = 0; UInteger v = before; while (v > 0) { v -= 1; if (!p.isGone[v]) { break; } } if ([p op:v] == 0x42) { by = [p number:v]; } if (by >= 32 && by < 64) { p.isGone[k] = YES; [p change:last to:0xa7]; continue; } } }
             if ([p op:last] == 0x45 && asks) { p.isGone[k] = YES; p.isGone[last] = YES; last = before; before = count; continue; }
             if ([p turn:last]) { p.isGone[k] = YES; continue; }
         }
