@@ -1,0 +1,21 @@
+// llvm-irwasm PROGRAM.ll RUNTIME.ll … -o PROGRAM.wasm
+
+#import "IR.wyv"
+#import "Reader.wyv"
+#import "Bytes.wyv"
+#import "Linker.wyv"
+
+int main(void)
+{
+    Array<String *> *given = ProcessInfo.arguments; String *to = @""; Reader *r = [[Reader alloc] init]; UInteger k = 1; UInteger files = 0;
+    while (k < given.count) {
+        if ([given[k] isEqualToString:@"-o"] && k + 1 < given.count) { to = given[k + 1]; k += 2; continue; }
+        Result<String *> *t = [String stringWithContentsOfFile:given[k]]; if (!t.ok) { Log(@"llvm-irwasm: %@: it cannot be read", given[k]); return 2; }
+        [r read:t.value]; if (r.module.why.length > 0) { Log(@"llvm-irwasm: %@: %@", given[k], r.module.why); return 1; }
+        files += 1; k += 1;
+    }
+    if (files == 0 || to.length == 0) { Log(@"usage: llvm-irwasm PROGRAM.ll RUNTIME.ll … -o PROGRAM.wasm"); return 2; }
+    Bytes *b = [[Linker of:r.module] linked]; if (r.module.why.length > 0) { Log(@"llvm-irwasm: %@", r.module.why); return 1; }
+    if (![[Data dataWithBytes:b.all length:b.all.count] writeToFile:to]) { Log(@"llvm-irwasm: %@: it cannot be written", to); return 2; }
+    return 0;
+}

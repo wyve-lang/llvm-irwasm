@@ -1,0 +1,177 @@
+// What a text of LLVM IR says: types, values, instructions, blocks, functions. Only what compilers write for a machine whose addresses have 32 bits, and no vectors.
+
+typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKind, DoubleKind, PointerKind, StructKind, RowKind } Kind;
+
+@interface Type : Object
+@property Kind kind;
+/// Of a row: how many
+@property UInteger count;
+/// The fields of a struct, or the one thing that a row is made of
+@property (strong) MutableArray<Type *> *parts;
++ (Type *)plain:(Kind)kind;
+- (UInteger)size;
+- (UInteger)alignment;
+/// Where the field `n` of a struct starts
+- (UInteger)start:(UInteger)n;
+@end
+@implementation Type
++ (Type *)plain:(Kind)kind { Type *t = [[Type alloc] init]; t.kind = kind; t.parts = [MutableArray array]; return t; }
+- (UInteger)alignment
+{
+    switch (self.kind) {
+        case NoKind: case BitKind: case ByteKind: return 1;
+        case ShortKind: return 2;
+        case IntKind: case FloatKind: case PointerKind: return 4;
+        case LongKind: case DoubleKind: return 8;
+        case RowKind: return [self.parts[0] alignment];
+        case StructKind: { UInteger most = 1; for (Type *p in self.parts) { UInteger a = [p alignment]; most = MAX(most, a); } return most; }
+    }
+}
+- (UInteger)size
+{
+    switch (self.kind) {
+        case NoKind: return 0;
+        case BitKind: case ByteKind: return 1;
+        case ShortKind: return 2;
+        case IntKind: case FloatKind: case PointerKind: return 4;
+        case LongKind: case DoubleKind: return 8;
+        case RowKind: return self.count * [self.parts[0] size];
+        case StructKind: return [self start:self.parts.count];
+    }
+}
+- (UInteger)start:(UInteger)n
+{
+    UInteger at = 0;
+    for (UInteger i = 0; i <= n; i++) {
+        UInteger a = i < self.parts.count ? [self.parts[i] alignment] : [self alignment]; at = (at + a - 1) / a * a;
+        if (i < n) { at += [self.parts[i] size]; }
+    }
+    return at;
+}
+@end
+
+typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue } Form;
+
+/// A value that is given to an instruction. `number` has the bits of a constant, also of one with a point.
+@interface Value : Object
+@property Form form;
+@property (strong) Type *type;
+@property UInt64 number;
+@property (copy) String *name;
+@property (strong) MutableArray<Value *> *parts;
++ (Value *)of:(Form)form type:(Type *)type;
++ (Value *)number:(UInt64)n kind:(Kind)kind;
++ (Value *)local:(String *)name type:(Type *)type;
+- (BOOL)isNumber:(UInt64)n;
+@end
+@implementation Value
++ (Value *)of:(Form)form type:(Type *)type { Value *v = [[Value alloc] init]; v.form = form; v.type = type; v.name = @""; v.parts = [MutableArray array]; return v; }
++ (Value *)number:(UInt64)n kind:(Kind)kind { Value *v = [Value of:NumberValue type:[Type plain:kind]]; v.number = n; return v; }
++ (Value *)local:(String *)name type:(Type *)type { Value *v = [Value of:LocalValue type:type]; v.name = name; return v; }
+- (BOOL)isNumber:(UInt64)n { return self.form == NumberValue && self.number == n; }
+@end
+
+/// `name = op …`. What a jump or a `phi` names is in `labels`.
+@interface Instruction : Object
+@property (copy) String *op;
+/// What it gives, or `@""`
+@property (copy) String *name;
+/// Of what it gives. Of a `store`, of what is stored; of `getelementptr` and `alloca`, of what is there
+@property (strong) Type *type;
+@property (strong) MutableArray<Value *> *values;
+@property (strong) MutableArray<String *> *labels;
+/// How an `icmp` compares, who is called, what an `atomicrmw` does
+@property (copy) String *how;
+@property UInteger line;
+/// The places of `extractvalue` and `insertvalue`
+@property UInteger place;
++ (Instruction *)op:(String *)op line:(UInteger)line;
+- (BOOL)ends;
+@end
+@implementation Instruction
++ (Instruction *)op:(String *)op line:(UInteger)line
+{
+    Instruction *i = [[Instruction alloc] init]; i.op = op; i.line = line; i.name = @""; i.how = @""; i.type = [Type plain:NoKind];
+    i.values = [MutableArray array]; i.labels = [MutableArray array];
+    return i;
+}
+- (BOOL)ends { return [@[@"br", @"ret", @"unreachable", @"switch"] containsObject:self.op]; }
+@end
+
+@interface Block : Object
+@property (copy) String *name;
+@property (strong) MutableArray<Instruction *> *body;
++ (Block *)named:(String *)name;
+@end
+@implementation Block
++ (Block *)named:(String *)name { Block *b = [[Block alloc] init]; b.name = name; b.body = [MutableArray array]; return b; }
+@end
+
+@interface Function : Object
+@property (copy) String *name;
+@property (strong) Type *gives;
+@property (strong) MutableArray<Value *> *params;
+/// None if it is only declared
+@property (strong) MutableArray<Block *> *blocks;
+/// Of one that the system has: from which module, and by what name
+@property (copy) String *module;
+@property (copy) String *symbol;
+@property BOOL isInlined;
+@property BOOL isApart;
+/// What in its body is not supported. That matters only if the program calls it.
+@property (copy) String *why;
++ (Function *)named:(String *)name;
+@end
+@implementation Function
++ (Function *)named:(String *)name
+{
+    Function *f = [[Function alloc] init]; f.name = name; f.gives = [Type plain:NoKind]; f.params = [MutableArray array]; f.blocks = [MutableArray array]; f.module = @""; f.symbol = @""; f.why = @"";
+    return f;
+}
+@end
+
+@interface Global : Object
+@property (copy) String *name;
+@property (strong) Type *type;
+/// What it is at first: nothing where all bytes are 0
+@property (strong) MutableArray<Byte> *bytes;
+@property UInteger alignment;
+@property UInteger address;
+@property BOOL isUsed;
++ (Global *)named:(String *)name;
+@end
+@implementation Global
++ (Global *)named:(String *)name { Global *g = [[Global alloc] init]; g.name = name; g.bytes = [MutableArray array]; return g; }
+@end
+
+@interface Module : Object
+@property (strong) MutableArray<Function *> *functions;
+@property (strong) MutableArray<Global *> *globals;
+/// The place of each in those, and 1
+@property (strong) MutableDictionary<String *, UInteger> *functionAt;
+@property (strong) MutableDictionary<String *, UInteger> *globalAt;
+/// What is wrong, and where
+@property (copy) String *why;
+- (instancetype)init;
+- (Function *)function:(String *)name;
+- (Global *)global:(String *)name;
+- (void)add:(Function *)f;
+- (void)wrong:(String *)why line:(UInteger)line;
+@end
+@implementation Module
+- (instancetype)init
+{
+    self.functions = [MutableArray array]; self.globals = [MutableArray array]; self.functionAt = [MutableDictionary dictionary]; self.globalAt = [MutableDictionary dictionary]; self.why = @"";
+    return self;
+}
+- (Function *)function:(String *)name { UInteger k = self.functionAt[name]; return k > 0 ? self.functions[k - 1] : nil; }
+- (Global *)global:(String *)name { UInteger k = self.globalAt[name]; return k > 0 ? self.globals[k - 1] : nil; }
+/// One with a body takes the place of one that is only declared.
+- (void)add:(Function *)f
+{
+    UInteger k = self.functionAt[f.name];
+    if (k == 0) { [self.functions addObject:f]; self.functionAt[f.name] = self.functions.count; }
+    else if (self.functions[k - 1].blocks.count == 0) { self.functions[k - 1] = f; }
+}
+- (void)wrong:(String *)why line:(UInteger)line { if (self.why.length == 0) { self.why = line > 0 ? [String stringWithFormat:@"line %zu: %@", line, why] : why; } }
+@end

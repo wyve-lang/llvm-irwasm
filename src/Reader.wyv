@@ -1,0 +1,332 @@
+// Reads the text of LLVM IR, line by line. What it does not know it says, with the line: nothing is left out in silence but what is only advice to LLVM.
+
+#import "IR.wyv"
+
+/// `sort`: `%` a local name, `@` a global one, `c` the bytes of a text, `!` what is said beside the program, `.` a sign, and `w` a word or a number
+@interface Word : Struct
+@property String *text;
+@property Byte sort;
+@end
+
+@interface Letters
++ (BOOL)isLetter:(Byte)c;
++ (BOOL)isDigit:(Byte)c;
+@end
+@implementation Letters
++ (BOOL)isLetter:(Byte)c { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++ (BOOL)isDigit:(Byte)c { return c >= '0' && c <= '9'; }
+@end
+
+@interface Reader : Object
+@property (strong) Module *module;
+@property (strong) MutableArray<String *> *lines;
+@property (strong) MutableArray<Word> *words;
+@property UInteger line;
+@property UInteger at;
+@property (strong) MutableArray<Type *> *named;
+@property (strong) MutableDictionary<String *, UInteger> *namedAt;
+- (instancetype)init;
+/// Reads all of it into `module`. What is wrong is in `module.why`.
+- (void)read:(String *)text;
+
+- (void)wrong:(String *)why;
+- (BOOL)failed;
+/// Takes the words of the line `n`
+- (void)words:(UInteger)n;
+- (Word)word;
+- (Word)next;
+- (BOOL)isSign:(Byte)c;
+- (BOOL)isWord:(String *)w;
+/// Goes on if this is next
+- (BOOL)take:(Byte)c;
+- (BOOL)takeWord:(String *)w;
+- (void)expect:(Byte)c;
+- (Type *)type;
+/// What may stand between a type and a value, or in front of a type
+- (void)advice;
+- (Value *)value:(Type *)t;
+- (Value *)typed;
+- (Value *)constant:(String *)w of:(Type *)t;
+- (void)global:(String *)name;
+- (void)bytes:(Value *)v into:(MutableArray<Byte> *)out;
+- (Function *)head:(BOOL)hasBody;
+- (void)bodyOf:(Function *)f;
+- (Instruction *)instruction;
+- (void)jumps:(Instruction *)i;
+@end
+
+@implementation Reader
+- (instancetype)init
+{
+    self.module = [[Module alloc] init]; self.words = [MutableArray array]; self.lines = [MutableArray array]; self.named = [MutableArray array]; self.namedAt = [MutableDictionary dictionary];
+    return self;
+}
+- (void)wrong:(String *)why { [self.module wrong:why line:self.line + 1]; }
+- (BOOL)failed { return self.module.why.length > 0; }
+- (void)words:(UInteger)n
+{
+    self.line = n; self.at = 0; [self.words removeAllObjects]; String *s = self.lines[n]; UInteger i = 0;
+    while (i < s.length) {
+        Byte c = s[i];
+        if (c == ' ' || c == '\t') { i += 1; continue; }
+        if (c == ';') { break; }
+        Byte sort = 'w'; UInteger from = i;
+        if (c == '%' || c == '@' || c == '!') { sort = c; i += 1; from = i; }
+        else if (c == 'c' && i + 1 < s.length && s[i + 1] == '"') { sort = 'c'; i += 1; }
+        if (i < s.length && s[i] == '"') {
+            i += 1; from = i; while (i < s.length && s[i] != '"') { i += 1; }
+            [self.words addObject:(Word){.text = [s substringFrom:from length:i - from], .sort = sort == 'w' ? 'c' : sort}]; i += 1; continue;
+        }
+        while (i < s.length && ([Letters isLetter:s[i]] || [Letters isDigit:s[i]] || s[i] == '.' || s[i] == '_' || s[i] == '$' || s[i] == '-' || s[i] == '+')) { i += 1; }
+        if (i == from && sort == 'w') { sort = '.'; i += 1; }
+        [self.words addObject:(Word){.text = [s substringFrom:from length:i - from], .sort = sort}];
+    }
+}
+- (Word)word { return self.at < self.words.count ? self.words[self.at] : (Word){.text = @"", .sort = 0}; }
+- (Word)next { Word w = [self word]; self.at += 1; return w; }
+- (BOOL)isSign:(Byte)c { Word w = [self word]; return w.sort == '.' && w.text[0] == c; }
+- (BOOL)isWord:(String *)w { Word is = [self word]; return is.sort == 'w' && [is.text isEqualToString:w]; }
+- (BOOL)take:(Byte)c { if (![self isSign:c]) { return NO; } self.at += 1; return YES; }
+- (BOOL)takeWord:(String *)w { if (![self isWord:w]) { return NO; } self.at += 1; return YES; }
+- (void)expect:(Byte)c { if (![self take:c]) { [self wrong:[String stringWithFormat:@"`%c` is expected here, and not `%@`", c, [self word].text]]; } }
+
+- (Type *)type
+{
+    Word w = [self next];
+    if (w.sort == '%') {
+        UInteger k = self.namedAt[w.text]; if (k > 0) { return self.named[k - 1]; }
+        [self wrong:[String stringWithFormat:@"the type `%%%@` is not known", w.text]]; return [Type plain:NoKind];
+    }
+    if (w.sort == '.' && w.text[0] == '{') {
+        Type *t = [Type plain:StructKind];
+        while (![self isSign:'}'] && ![self failed]) { [t.parts addObject:[self type]]; if (![self take:',']) { break; } }
+        [self expect:'}']; return t;
+    }
+    if (w.sort == '.' && w.text[0] == '[') {
+        Type *t = [Type plain:RowKind]; Result<Integer> *n = [[self next].text parseInteger]; t.count = (UInteger)[n valueOr:0];
+        if (![self takeWord:@"x"]) { [self wrong:@"a row is `[n x type]`"]; }
+        [t.parts addObject:[self type]]; [self expect:']']; return t;
+    }
+    Array<String *> *names = @[@"void", @"i1", @"i8", @"i16", @"i32", @"i64", @"float", @"double", @"ptr"];
+    Array<Kind> *kinds = @[NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKind, DoubleKind, PointerKind];
+    if (w.sort == 'w') { for (UInteger i = 0; i < names.count; i++) { if ([names[i] isEqualToString:w.text]) { return [Type plain:kinds[i]]; } } }
+    // only moved from one place to another, so it can be two halves
+    if ([w.text isEqualToString:@"i128"]) { Type *t = [Type plain:StructKind]; [t.parts addObject:[Type plain:LongKind]]; [t.parts addObject:[Type plain:LongKind]]; return t; }
+    [self wrong:w.text.length > 0 && w.text[0] == '<' ? @"vectors are not supported yet" : [String stringWithFormat:@"the type `%@` is not supported", w.text]];
+    return [Type plain:NoKind];
+}
+- (void)advice
+{
+    Array<String *> *known = @[@"noalias", @"nocapture", @"readonly", @"nonnull", @"zeroext", @"signext", @"noundef", @"nofree", @"writeonly", @"readnone", @"returned", @"immarg", @"inreg",
+        @"fastcc", @"ccc", @"coldcc", @"preserve_mostcc", @"preserve_allcc", @"tailcc", @"private", @"internal", @"weak", @"weak_odr", @"linkonce", @"linkonce_odr", @"hidden", @"dso_local", @"local_unnamed_addr", @"unnamed_addr", @"external",
+        @"available_externally", @"protected", @"default", @"common", @"nnan", @"ninf", @"nsz", @"arcp", @"contract", @"afn", @"reassoc", @"fast", @"nuw", @"nsw", @"exact", @"disjoint", @"nneg", @"samesign", @"inbounds", @"nusw", @"volatile", @"noinline"];
+    while (self.at < self.words.count) {
+        Word w = [self word];
+        if (w.sort != 'w') { return; }
+        if ([w.text isEqualToString:@"align"]) { self.at += 2; continue; }
+        if ([@[@"dereferenceable", @"dereferenceable_or_null", @"captures", @"thread_local", @"range", @"initializes"] containsObject:w.text]) {
+            self.at += 1; if (![self take:'(']) { continue; }
+            UInteger open = 1; while (open > 0 && self.at < self.words.count) { if ([self isSign:'(']) { open += 1; } else if ([self isSign:')']) { open -= 1; } self.at += 1; }
+            continue;
+        }
+        if (![known containsObject:w.text]) { return; }
+        self.at += 1;
+    }
+}
+- (Value *)constant:(String *)w of:(Type *)t
+{
+    Value *v = [Value of:NumberValue type:t]; BOOL isPointed = t.kind == FloatKind || t.kind == DoubleKind;
+    if ([w isEqualToString:@"true"]) { v.number = 1; return v; }
+    if ([w isEqualToString:@"false"] || [w isEqualToString:@"null"]) { return v; }
+    if ([@[@"undef", @"poison", @"zeroinitializer", @"none"] containsObject:w]) { if (t.kind == StructKind || t.kind == RowKind) { v.form = NothingValue; } return v; }
+    if (isPointed) {
+        // the bits are always those of a `double`
+        UInt64 bits = 0;
+        if ([w hasPrefix:@"0x"]) { for (UInteger i = 2; i < w.length; i++) { Byte c = w[i]; bits = (bits << 4) | (UInt64)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10); } }
+        else { Result<double> *d = [w parseDouble]; if (!d.ok) { [self wrong:[String stringWithFormat:@"`%@` is no number", w]]; return v; } bits = [Bits ofDouble:d.value]; }
+        v.number = t.kind == DoubleKind ? bits : [Bits ofFloat:(float)[Bits toDouble:bits]];
+        return v;
+    }
+    BOOL minus = [w hasPrefix:@"-"]; UInt64 n = 0; UInteger i = minus ? 1 : 0;
+    if (i == w.length) { [self wrong:@"a value is expected here"]; return v; }
+    while (i < w.length) {
+        if (![Letters isDigit:w[i]]) { [self wrong:[String stringWithFormat:@"`%@` is no value that is supported", w]]; return v; }
+        n = n * 10 + (UInt64)(w[i] - '0'); i += 1;
+    }
+    if (minus && n > 0) { n = ~n + 1; }
+    v.number = t.kind == BitKind ? n & 1 : t.kind == ByteKind ? n & 255 : t.kind == ShortKind ? n & 65535 : t.kind == LongKind ? n : n & 0xffffffff;
+    return v;
+}
+- (Value *)value:(Type *)t
+{
+    [self advice]; Word w = [self next];
+    if (w.sort == '%') { return [Value local:w.text type:t]; }
+    if (w.sort == '@') { Value *v = [Value of:GlobalValue type:t]; v.name = w.text; return v; }
+    if (w.sort == '.' && (w.text[0] == '{' || w.text[0] == '[')) {
+        Value *v = [Value of:StructValue type:t]; Byte end = w.text[0] == '{' ? '}' : ']';
+        while (![self isSign:end] && ![self failed]) { [v.parts addObject:[self typed]]; if (![self take:',']) { break; } }
+        [self expect:end]; return v;
+    }
+    if (w.sort == 'c') {
+        Value *v = [Value of:StructValue type:t]; String *s = w.text; UInteger i = 0;
+        while (i < s.length) {
+            UInt64 b = s[i];
+            if (b == '\\' && i + 2 < s.length) { b = 0; for (UInteger k = 1; k < 3; k++) { Byte c = s[i + k]; b = b * 16 + (UInt64)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10); } i += 2; }
+            [v.parts addObject:[Value number:b kind:ByteKind]]; i += 1;
+        }
+        return v;
+    }
+    return [self constant:w.text of:t];
+}
+- (Value *)typed { [self advice]; Type *t = [self type]; return [self value:t]; }
+
+- (void)bytes:(Value *)v into:(MutableArray<Byte> *)out
+{
+    UInteger size = [v.type size];
+    if (v.form == StructValue) {
+        UInteger from = out.count;
+        for (UInteger i = 0; i < v.parts.count; i++) {
+            if (v.type.kind == StructKind) { UInteger at = from + [v.type start:i]; while (out.count < at) { [out addObject:0]; } }
+            [self bytes:v.parts[i] into:out];
+        }
+        while (out.count < from + size) { [out addObject:0]; }
+        return;
+    }
+    if (v.form == GlobalValue) { [self wrong:@"the address of something else as a first value is not supported yet"]; return; }
+    for (UInteger i = 0; i < size; i++) { [out addObject:i < 8 ? (Byte)((v.number >> (8 * i)) & 255) : 0]; }
+}
+/// `@x = … global type value, align n`
+- (void)global:(String *)name
+{
+    Global *g = [Global named:name]; [self expect:'=']; [self advice];
+    if (![self takeWord:@"global"] && ![self takeWord:@"constant"]) { [self wrong:[String stringWithFormat:@"`%@` is not supported here", [self word].text]]; return; }
+    g.type = [self type]; g.alignment = [g.type alignment];
+    if (self.at < self.words.count && ![self isSign:',']) {
+        Value *v = [self value:g.type]; [self bytes:v into:g.bytes]; BOOL any = NO; for (Byte b in g.bytes) { if (b != 0) { any = YES; } } if (!any) { [g.bytes removeAllObjects]; }
+    }
+    while ([self take:',']) { if ([self takeWord:@"align"]) { Result<Integer> *n = [[self next].text parseInteger]; g.alignment = (UInteger)[n valueOr:1]; } else { self.at += 1; } }
+    if ([self.module global:name]) { return; }
+    [self.module.globals addObject:g]; self.module.globalAt[name] = self.module.globals.count;
+}
+- (Function *)head:(BOOL)hasBody
+{
+    [self advice]; Type *gives = [self type]; Word w = [self next]; Function *f = [Function named:w.text]; f.gives = gives;
+    if (w.sort != '@') { [self wrong:@"the name of a function is expected here"]; return f; }
+    [self expect:'('];
+    while (![self isSign:')'] && ![self failed]) {
+        if ([self isSign:'.']) { [self wrong:@"a function that takes any number of arguments is not supported"]; return f; }
+        Type *t = [self type]; [self advice]; Value *p = [Value local:[String stringWithFormat:@"%zu", f.params.count] type:t];
+        if ([self word].sort == '%') { p.name = [self next].text; }
+        [f.params addObject:p]; if (![self take:',']) { break; }
+    }
+    [self expect:')'];
+    while (self.at < self.words.count) {
+        Word a = [self next];
+        if ([a.text isEqualToString:@"alwaysinline"]) { f.isInlined = YES; }
+        if ([a.text isEqualToString:@"noinline"]) { f.isApart = YES; }
+        if (a.sort == 'c' && ([a.text isEqualToString:@"wasm-import-module"] || [a.text isEqualToString:@"wasm-import-name"]) && [self take:'=']) {
+            if ([a.text isEqualToString:@"wasm-import-module"]) { f.module = [self next].text; } else { f.symbol = [self next].text; }
+        }
+    }
+    return f;
+}
+- (void)jumps:(Instruction *)i
+{
+    if (![self takeWord:@"label"]) { [self wrong:@"`label` is expected here"]; return; }
+    [i.labels addObject:[self next].text];
+}
+- (Instruction *)instruction
+{
+    String *name = @"";
+    if ([self word].sort == '%') { name = [self next].text; [self expect:'=']; }
+    Word w = [self next]; while ([@[@"tail", @"musttail", @"notail"] containsObject:w.text]) { w = [self next]; }
+    Instruction *i = [Instruction op:w.text line:self.line + 1]; i.name = name; String *op = w.text;
+    if ([op isEqualToString:@"br"]) {
+        if ([self isWord:@"label"]) { [self jumps:i]; return i; }
+        [i.values addObject:[self typed]]; [self expect:',']; [self jumps:i]; [self expect:',']; [self jumps:i]; return i;
+    }
+    if ([op isEqualToString:@"ret"]) { if (![self isWord:@"void"]) { [i.values addObject:[self typed]]; } return i; }
+    if ([op isEqualToString:@"unreachable"] || [op isEqualToString:@"fence"]) { return i; }
+    if ([op isEqualToString:@"switch"]) {
+        Value *v = [self typed]; [i.values addObject:v]; [self expect:',']; [self jumps:i]; [self expect:'['];
+        while (![self failed]) {
+            if (self.at >= self.words.count) { if (self.line + 1 >= self.lines.count) { [self wrong:@"a `switch` does not end"]; return i; } [self words:self.line + 1]; continue; }
+            if ([self take:']']) { break; }
+            [i.values addObject:[self typed]]; [self expect:',']; [self jumps:i];
+        }
+        return i;
+    }
+    [self advice];
+    if ([op isEqualToString:@"alloca"]) { i.type = [self type]; return i; }
+    if ([op isEqualToString:@"load"]) { [self takeWord:@"atomic"]; [self advice]; i.type = [self type]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
+    if ([op isEqualToString:@"store"]) { [self takeWord:@"atomic"]; [self advice]; Value *v = [self typed]; i.type = v.type; [i.values addObject:v]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
+    if ([op isEqualToString:@"icmp"] || [op isEqualToString:@"fcmp"]) {
+        i.how = [self next].text; Value *a = [self typed]; [self expect:',']; [i.values addObject:a]; [i.values addObject:[self value:a.type]]; i.type = [Type plain:BitKind]; return i;
+    }
+    if ([op isEqualToString:@"phi"]) {
+        i.type = [self type];
+        while ([self take:'[']) { [i.values addObject:[self value:i.type]]; [self expect:',']; [i.labels addObject:[self next].text]; [self expect:']']; if (![self take:',']) { break; } }
+        return i;
+    }
+    if ([op isEqualToString:@"select"]) { Value *c = [self typed]; [self expect:',']; Value *a = [self typed]; [self expect:',']; Value *b = [self typed]; [i.values addObject:c]; [i.values addObject:a]; [i.values addObject:b]; i.type = a.type; return i; }
+    if ([op isEqualToString:@"getelementptr"]) { i.type = [self type]; while ([self take:',']) { if ([self word].sort == '!') { break; } [i.values addObject:[self typed]]; } return i; }
+    if ([op isEqualToString:@"extractvalue"] || [op isEqualToString:@"insertvalue"]) {
+        Value *v = [self typed]; [i.values addObject:v]; [self expect:',']; BOOL puts = [op isEqualToString:@"insertvalue"]; if (puts) { [i.values addObject:[self typed]]; [self expect:',']; }
+        Result<Integer> *n = [[self next].text parseInteger]; i.place = (UInteger)[n valueOr:0];
+        if (v.type.kind != StructKind || i.place >= v.type.parts.count) { [self wrong:@"only a field of a struct can be taken or put there"]; return i; }
+        i.type = puts ? v.type : v.type.parts[i.place]; return i;
+    }
+    if ([op isEqualToString:@"call"]) {
+        i.type = [self type]; Word f = [self next]; i.how = f.text;
+        if (f.sort != '@') { [self wrong:f.sort == '%' ? @"a call by an address is not supported yet" : [String stringWithFormat:@"`call … %@` is not supported", f.text]]; return i; }
+        [self expect:'(']; while (![self isSign:')'] && ![self failed]) { [i.values addObject:[self typed]]; if (![self take:',']) { break; } } [self expect:')'];
+        return i;
+    }
+    if ([op isEqualToString:@"atomicrmw"]) { i.how = [self next].text; Value *p = [self typed]; [self expect:',']; Value *v = [self typed]; [i.values addObject:p]; [i.values addObject:v]; i.type = v.type; return i; }
+    if ([op isEqualToString:@"fneg"] || [op isEqualToString:@"freeze"]) { Value *v = [self typed]; [i.values addObject:v]; i.type = v.type; return i; }
+    if ([@[@"trunc", @"zext", @"sext", @"fptrunc", @"fpext", @"fptoui", @"fptosi", @"uitofp", @"sitofp", @"ptrtoint", @"inttoptr", @"bitcast"] containsObject:op]) {
+        [i.values addObject:[self typed]]; if (![self takeWord:@"to"]) { [self wrong:@"`to` is expected here"]; } i.type = [self type]; return i;
+    }
+    if ([@[@"add", @"sub", @"mul", @"udiv", @"sdiv", @"urem", @"srem", @"and", @"or", @"xor", @"shl", @"lshr", @"ashr", @"fadd", @"fsub", @"fmul", @"fdiv"] containsObject:op]) {
+        Value *a = [self typed]; [self expect:',']; [i.values addObject:a]; [i.values addObject:[self value:a.type]]; i.type = a.type; return i;
+    }
+    [self wrong:[String stringWithFormat:@"`%@` is not supported yet", op]];
+    return i;
+}
+- (void)bodyOf:(Function *)f
+{
+    Block *b = nil; UInteger n = self.line + 1;
+    while (n < self.lines.count) {
+        [self words:n];
+        if (self.words.count == 0) { n += 1; continue; }
+        if ([self isSign:'}']) { return; }
+        if (self.words.count == 2 && self.words[1].sort == '.' && self.words[1].text[0] == ':') { b = [Block named:self.words[0].text]; [f.blocks addObject:b]; n += 1; continue; }
+        if (!b) { b = [Block named:@""]; [f.blocks addObject:b]; }
+        [b.body addObject:[self instruction]];
+        if ([self failed]) { return; }
+        n = self.line + 1;
+    }
+    [self wrong:@"a function does not end"];
+}
+- (void)read:(String *)text
+{
+    [self.lines removeAllObjects]; [self.lines addObjectsFromArray:[text componentsSeparatedByString:@"\n"]];
+    // types may be used before the line that says what they are
+    for (UInteger n = 0; n < self.lines.count; n++) {
+        if (![self.lines[n] hasPrefix:@"%"]) { continue; }
+        [self words:n]; String *name = [self next].text; if (![self take:'='] || ![self takeWord:@"type"]) { continue; }
+        [self.named addObject:[self type]]; self.namedAt[name] = self.named.count;
+    }
+    UInteger n = 0;
+    while (n < self.lines.count && ![self failed]) {
+        String *l = self.lines[n];
+        if ([l hasPrefix:@"@"]) { [self words:n]; [self global:[self next].text]; }
+        else if ([l hasPrefix:@"declare "]) { [self words:n]; self.at = 1; if (![l containsString:@"@llvm."]) { [self.module add:[self head:NO]]; } }
+        else if ([l hasPrefix:@"define "]) { [self words:n]; self.at = 1; Function *f = [self head:YES]; if (![self failed]) { [self bodyOf:f]; } [self.module add:f]; n = self.line;
+            if ([self failed]) { f.why = self.module.why; self.module.why = @""; while (n < self.lines.count && ![self.lines[n] hasPrefix:@"}"]) { n += 1; } }
+        }
+        else if (l.length > 0 && ![l hasPrefix:@";"] && ![l hasPrefix:@"%"] && ![l hasPrefix:@"!"] && ![l hasPrefix:@"target "] && ![l hasPrefix:@"source_filename"] && ![l hasPrefix:@"attributes "]) { self.line = n; [self wrong:[String stringWithFormat:@"`%@` is not supported", l]]; }
+        n += 1;
+    }
+}
+@end

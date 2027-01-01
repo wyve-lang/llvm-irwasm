@@ -1,0 +1,98 @@
+// Puts the module together: what the program reaches from `_start`, and nothing else. The stack is in front of all data: one that grows too far runs out
+// of the memory and stops, and does not write over anything.
+
+#import "IR.wyv"
+#import "Bytes.wyv"
+#import "Flow.wyv"
+#import "Body.wyv"
+
+@interface Linker : Object
+@property (strong) Module *module;
+@property (strong) Needs *needs;
+/// The functions of the system that are called, and those with a body, in the order in which they are found
+@property (strong) MutableArray<Function *> *system;
+@property (strong) MutableArray<Function *> *own;
+@property (strong) MutableDictionary<String *, BOOL> *isFound;
+@property (strong) Bytes *types;
+@property (strong) MutableDictionary<String *, UInteger> *typeAt;
+@property UInteger typeCount;
++ (Linker *)of:(Module *)m;
+/// The whole file. What is wrong is in `module.why`.
+- (Bytes *)linked;
+- (void)start;
+- (void)find:(String *)name from:(Function *)f line:(UInteger)line;
+- (void)look:(Value *)v;
+- (UInteger)type:(Function *)f;
+@end
+
+@implementation Linker
++ (Linker *)of:(Module *)m
+{
+    Linker *l = [[Linker alloc] init]; l.module = m; l.needs = [[Needs alloc] init]; l.needs.functionAt = [MutableDictionary dictionary]; l.needs.addressOf = [MutableDictionary dictionary]; l.needs.why = @"";
+    l.system = [MutableArray array]; l.own = [MutableArray array]; l.isFound = [MutableDictionary dictionary]; l.types = [[Bytes alloc] init]; l.typeAt = [MutableDictionary dictionary];
+    return l;
+}
+/// `_start`: `main`, and what the runtime does with what it gives
+- (void)start
+{
+    Function *main = [self.module function:@"main"]; if (!main) { [self.module wrong:@"there is no `main`" line:0]; return; }
+    Function *f = [Function named:@"_start"]; Block *b = [Block named:@""]; [f.blocks addObject:b];
+    Instruction *c = [Instruction op:@"call" line:0]; c.how = @"main"; c.type = main.gives; c.name = @"code"; for (Value *p in main.params) { [c.values addObject:[Value number:0 kind:p.type.kind]]; } [b.body addObject:c];
+    Instruction *e = [Instruction op:@"call" line:0]; e.how = @"irwasm_end"; [e.values addObject:main.gives.kind == IntKind ? [Value local:@"code" type:main.gives] : [Value number:0 kind:IntKind]]; [b.body addObject:e];
+    [b.body addObject:[Instruction op:@"ret" line:0]]; [self.module add:f];
+}
+- (void)find:(String *)name from:(Function *)f line:(UInteger)line
+{
+    if (self.isFound[name]) { return; }
+    Function *to = [self.module function:name];
+    if (!to) { [self.module wrong:[String stringWithFormat:@"`%@` calls `%@`, which is nowhere", f.name, name] line:line]; return; }
+    if (to.blocks.count == 0 && to.module.length == 0) { [self.module wrong:[String stringWithFormat:@"`%@` calls `%@`, which is only declared", f.name, name] line:line]; return; }
+    self.isFound[name] = YES; if (to.blocks.count == 0) { [self.system addObject:to]; } else { [self.own addObject:to]; }
+}
+- (void)look:(Value *)v
+{
+    for (Value *p in v.parts) { [self look:p]; }
+    if (v.form != GlobalValue) { return; }
+    Global *g = [self.module global:v.name]; if (g) { g.isUsed = YES; return; }
+    [self.module wrong:[String stringWithFormat:@"the address of `%@`: only data has one so far", v.name] line:0];
+}
+- (UInteger)type:(Function *)f
+{
+    Bytes *b = [[Bytes alloc] init]; [b byte:0x60]; [b count:f.params.count]; for (Value *p in f.params) { [b byte:[Body typeOf:p.type.kind]]; }
+    if (f.gives.kind == NoKind) { [b byte:0]; } else if (f.gives.kind == StructKind) { [b count:f.gives.parts.count]; for (Type *t in f.gives.parts) { [b byte:[Body typeOf:t.kind]]; } } else { [b byte:1]; [b byte:[Body typeOf:f.gives.kind]]; }
+    MutableString *key = [MutableString string]; for (Byte x in b.all) { [key appendFormat:@"%d ", (int)x]; }
+    UInteger k = self.typeAt[key]; if (k > 0) { return k - 1; }
+    [self.types add:b]; self.typeCount += 1; self.typeAt[key] = self.typeCount; return self.typeCount - 1;
+}
+- (Bytes *)linked
+{
+    Module *m = self.module; Bytes *file = [[Bytes alloc] init]; [self start]; if (m.why.length > 0) { return file; }
+    self.isFound[@"_start"] = YES; [self.own addObject:[m function:@"_start"]]; UInteger n = 0;
+    while (n < self.own.count && m.why.length == 0) {
+        Function *f = self.own[n]; n += 1;
+        for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { [self find:i.how from:f line:i.line]; } for (Value *v in i.values) { [self look:v]; } } }
+    }
+    if (m.why.length > 0) { return file; }
+    UInteger count = 0; for (Function *f in self.system) { count += 1; self.needs.functionAt[f.name] = count; } for (Function *f in self.own) { count += 1; self.needs.functionAt[f.name] = count; }
+
+    UInteger at = 262144; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0;
+    for (Global *g in m.globals) {
+        if (!g.isUsed || [g.name isEqualToString:@"__heap_base"]) { continue; }
+        UInteger a = MAX(g.alignment, (UInteger)1); at = (at + a - 1) / a * a; g.address = at; self.needs.addressOf[g.name] = at; at += [g.type size];
+        if (g.bytes.count > 0) { pieces += 1; [data byte:0]; [data byte:0x41]; [data whole:(Int64)g.address]; [data byte:0x0b]; [data count:g.bytes.count]; [data.all addObjectsFromArray:g.bytes]; }
+    }
+    at = (at + 15) / 16 * 16; self.needs.addressOf[@"__heap_base"] = at;
+
+    Bytes *imports = [[Bytes alloc] init]; [imports count:self.system.count]; for (Function *f in self.system) { UInteger t = [self type:f]; [imports text:f.module]; [imports text:f.symbol]; [imports byte:0]; [imports count:t]; }
+    Bytes *functions = [[Bytes alloc] init]; [functions count:self.own.count]; Bytes *code = [[Bytes alloc] init]; [code count:self.own.count];
+    for (Function *f in self.own) { UInteger t = [self type:f]; [functions count:t]; Bytes *b = [[Body of:f in:m needs:self.needs] written]; if (m.why.length > 0) { return file; } [code count:b.all.count]; [code add:b]; }
+    Bytes *types = [[Bytes alloc] init]; [types count:self.typeCount]; [types add:self.types];
+    Bytes *memory = [[Bytes alloc] init]; [memory byte:1]; [memory byte:0]; [memory count:at / 65536 + 1];
+    Bytes *globals = [[Bytes alloc] init]; [globals byte:1]; [globals byte:0x7f]; [globals byte:1]; [globals byte:0x41]; [globals whole:262144]; [globals byte:0x0b];
+    Bytes *exports = [[Bytes alloc] init]; [exports byte:2]; [exports text:@"memory"]; [exports byte:2]; [exports byte:0]; [exports text:@"_start"]; [exports byte:0]; [exports count:self.needs.functionAt[@"_start"] - 1];
+    Bytes *all = [[Bytes alloc] init]; [all count:pieces]; [all add:data];
+    [file plain:0x6d736100 bytes:4]; [file plain:1 bytes:4];
+    [file section:1 of:types]; [file section:2 of:imports]; [file section:3 of:functions]; [file section:5 of:memory]; [file section:6 of:globals]; [file section:7 of:exports]; [file section:10 of:code]; if (pieces > 0) { [file section:11 of:all]; }
+    return file;
+}
+@end

@@ -1,0 +1,36 @@
+// The bytes of a module, and the numbers of its instructions
+
+@interface Bytes : Object
+@property (strong) MutableArray<Byte> *all;
+- (instancetype)init;
+- (void)byte:(UInt64)b;
+/// As WebAssembly writes numbers: seven bits at a time, without a sign and with one
+- (void)count:(UInt64)n;
+- (void)whole:(Int64)n;
+/// `n` bytes, the lowest first
+- (void)plain:(UInt64)x bytes:(int)n;
+- (void)text:(String *)s;
+- (void)add:(Bytes *)other;
+/// Behind how long it is
+- (void)section:(UInt64)number of:(Bytes *)what;
+@end
+@implementation Bytes
+- (instancetype)init { self.all = [MutableArray array]; return self; }
+- (void)byte:(UInt64)b { [self.all addObject:(Byte)b]; }
+- (void)count:(UInt64)n
+{
+    UInt64 left = n;
+    while (left > 127) { [self byte:(left & 127) | 128]; left = left >> 7; }
+    [self byte:left];
+}
+- (void)whole:(Int64)n
+{
+    Int64 left = n;
+    while (left > 63 || left < -64) { [self byte:((UInt64)(left & 127)) | 128]; left = left >> 7; }
+    [self byte:(UInt64)(left & 127)];
+}
+- (void)plain:(UInt64)x bytes:(int)n { for (int i = 0; i < n; i++) { [self byte:(x >> (UInt64)(8 * i)) & 255]; } }
+- (void)text:(String *)s { [self count:s.length]; for (Byte c in s) { [self.all addObject:c]; } }
+- (void)add:(Bytes *)other { [self.all addObjectsFromArray:other.all]; }
+- (void)section:(UInt64)number of:(Bytes *)what { [self byte:number]; [self count:what.all.count]; [self add:what]; }
+@end

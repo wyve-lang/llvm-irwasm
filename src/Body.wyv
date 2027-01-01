@@ -1,0 +1,546 @@
+// One function in WebAssembly. Each value has a local of its own, but for one that is used once right where it can be worked out: that stands in the
+// expression. A variable on the stack, which only loads and stores lead to, is a local as well, so LLVM's `mem2reg` is not missed: the engine does the rest.
+
+#import "IR.wyv"
+#import "Bytes.wyv"
+#import "Flow.wyv"
+
+/// What a function calls and what it names, for who puts the module together
+@interface Needs : Object
+@property (strong) MutableDictionary<String *, UInteger> *functionAt;
+@property (strong) MutableDictionary<String *, UInteger> *addressOf;
+@property (copy) String *why;
+- (UInteger)function:(String *)name;
+- (UInteger)address:(String *)name;
+@end
+@implementation Needs
+- (UInteger)function:(String *)name { UInteger k = self.functionAt[name]; if (k == 0) { self.why = [String stringWithFormat:@"`%@` is called, and is nowhere", name]; return 0; } return k - 1; }
+- (UInteger)address:(String *)name { UInteger k = self.addressOf[name]; if (k == 0) { self.why = [String stringWithFormat:@"`%@` is named, and is nowhere", name]; } return k; }
+@end
+
+@interface Body : Object
+@property (strong) Module *module;
+@property (strong) Function *function;
+@property (strong) Needs *needs;
+@property (strong) Flow *flow;
+@property (strong) Bytes *out;
+/// The first local of each value, and 1
+@property (strong) MutableDictionary<String *, UInteger> *localOf;
+/// The type of each local that is no parameter, and how many parameters there are
+@property (strong) MutableArray<Kind> *kinds;
+@property UInteger given;
+/// Variables on the stack: those that are a local, and where the others are, and 1
+@property (strong) MutableDictionary<String *, UInteger> *slotOf;
+@property (strong) MutableDictionary<String *, UInteger> *roomOf;
+@property UInteger room;
+@property UInteger base;
+/// All instructions, and by name the place of what makes a value, and 1
+@property (strong) MutableArray<Instruction *> *all;
+@property (strong) MutableDictionary<String *, UInteger> *madeAt;
+@property (strong) MutableDictionary<String *, UInteger> *usesOf;
+/// Does this stand in the expression of who uses it?
+@property (strong) MutableArray<BOOL> *isInside;
+/// What can be left: the place of a block in `flow`, and 1, or 0 for an `if`
+@property (strong) MutableArray<UInteger> *open;
+/// Behind `address:`, what has to be added to it
+@property UInt64 extra;
+/// Locals that are only used for a moment
+@property (strong) MutableArray<Kind> *spareKinds;
+@property (strong) MutableArray<UInteger> *spareLocals;
+
++ (Body *)of:(Function *)f in:(Module *)m needs:(Needs *)needs;
+/// The code, with its locals. What is wrong is in `module.why`.
+- (Bytes *)written;
++ (UInt64)typeOf:(Kind)k;
++ (Array<String *> *)math;
+
+- (void)wrong:(String *)why at:(Instruction *)i;
+- (UInteger)local:(Kind)k;
+- (UInteger)spare:(Kind)k not:(UInteger)other;
+- (void)collect;
+- (void)place;
+- (BOOL)mayMove:(Instruction *)a over:(Instruction *)b;
++ (BOOL)writes:(Instruction *)i;
+- (BOOL)isPure:(Instruction *)i;
+- (void)get:(UInteger)local;
+- (void)set:(UInteger)local;
+- (void)push:(Value *)v;
+- (void)push:(Value *)v part:(UInteger)n;
+- (void)zero:(Kind)k;
+- (void)number:(UInt64)n kind:(Kind)k;
+/// Leaves an address. What is known of it beforehand is in `extra`.
+- (void)address:(Value *)v;
+- (void)path:(Instruction *)i;
+/// Only the lowest bits count in a number of 1, 8 or 16
+- (void)cut:(Kind)k;
+- (void)signed:(Kind)k;
+/// Leaves what `i` gives
+- (void)work:(Instruction *)i;
+- (void)binary:(Instruction *)i;
+- (void)compare:(Instruction *)i;
+- (void)comparePointed:(Instruction *)i;
+- (void)convert:(Instruction *)i;
+- (void)call:(Instruction *)i;
+- (BOOL)builtIn:(Instruction *)i name:(String *)name;
+- (void)checked:(Instruction *)i name:(String *)name;
+- (void)load:(Kind)k extra:(UInt64)extra;
+- (void)store:(Kind)k extra:(UInt64)extra;
+- (void)statement:(Instruction *)i;
+- (void)keep:(Instruction *)i;
+/// Of what `i` gives: the type of a `getelementptr` is that of what is there
+- (Kind)kind:(Instruction *)i;
+- (void)tree:(UInteger)k;
+- (void)within:(UInteger)k behind:(Array<UInteger> *)met from:(UInteger)n;
+- (void)ending:(UInteger)k;
+- (void)go:(String *)label from:(UInteger)k;
+- (BOOL)isLeft:(UInteger)to from:(UInteger)k;
+- (BOOL)hasChoice:(UInteger)to;
+- (UInteger)depth:(UInteger)to;
+- (void)choices:(UInteger)to from:(UInteger)k;
+- (void)leaveRoom;
+@end
+
+@implementation Body
++ (Array<String *> *)math { return @[@"add", @"sub", @"mul", @"udiv", @"sdiv", @"urem", @"srem", @"and", @"or", @"xor", @"shl", @"lshr", @"ashr", @"fadd", @"fsub", @"fmul", @"fdiv"]; }
++ (UInt64)typeOf:(Kind)k { return k == LongKind ? 0x7e : k == FloatKind ? 0x7d : k == DoubleKind ? 0x7c : 0x7f; }
++ (Body *)of:(Function *)f in:(Module *)m needs:(Needs *)needs
+{
+    Body *b = [[Body alloc] init]; b.module = m; b.function = f; b.needs = needs; b.out = [[Bytes alloc] init]; b.flow = [Flow of:f];
+    b.localOf = [MutableDictionary dictionary]; b.kinds = [MutableArray array]; b.slotOf = [MutableDictionary dictionary]; b.roomOf = [MutableDictionary dictionary]; b.all = [MutableArray array];
+    b.madeAt = [MutableDictionary dictionary]; b.usesOf = [MutableDictionary dictionary]; b.isInside = [MutableArray array]; b.open = [MutableArray array]; b.spareKinds = [MutableArray array]; b.spareLocals = [MutableArray array];
+    return b;
+}
+- (void)wrong:(String *)why at:(Instruction *)i { [self.module wrong:[String stringWithFormat:@"in `%@`: %@", self.function.name, why] line:i ? i.line : 0]; }
+- (UInteger)local:(Kind)k { [self.kinds addObject:k]; return self.given + self.kinds.count - 1; }
+- (UInteger)spare:(Kind)k not:(UInteger)other
+{
+    for (UInteger i = 0; i < self.spareKinds.count; i++) { if ([Body typeOf:self.spareKinds[i]] == [Body typeOf:k] && self.spareLocals[i] != other) { return self.spareLocals[i]; } }
+    UInteger n = [self local:k]; [self.spareKinds addObject:k]; [self.spareLocals addObject:n]; return n;
+}
+
+- (void)collect
+{
+    for (Value *p in self.function.params) {
+        if (p.type.kind == StructKind || p.type.kind == RowKind) { [self wrong:@"a struct as a parameter is not supported yet" at:nil]; return; }
+        self.localOf[p.name] = self.given + 1; self.given += 1;
+    }
+    for (UInteger k = 0; k < self.flow.order.count; k++) {
+        for (Instruction *i in [self.flow block:k].body) {
+            [self.all addObject:i]; [self.isInside addObject:NO]; if (i.name.length > 0) { self.madeAt[i.name] = self.all.count; }
+            for (Value *v in i.values) { if (v.form == LocalValue) { self.usesOf[v.name] += 1; } }
+        }
+    }
+    // which variables are looked at other than by a load or a store of all of it: asked once for all
+    MutableDictionary<String *, UInteger> *kindOf = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isOther = [MutableDictionary dictionary];
+    for (Instruction *i in self.all) { if ([i.op isEqualToString:@"alloca"]) { kindOf[i.name] = (UInteger)(int)i.type.kind + 1; isOther[i.name] = i.type.kind == StructKind || i.type.kind == RowKind; } }
+    for (Instruction *i in self.all) {
+        for (UInteger k = 0; k < i.values.count; k++) {
+            Value *v = i.values[k];
+            if (v.form != LocalValue || kindOf[v.name] == 0) { continue; }
+            BOOL isPlain = [i.op isEqualToString:@"load"] || ([i.op isEqualToString:@"store"] && k == 1);
+            if (!isPlain || (UInteger)(int)i.type.kind + 1 != kindOf[v.name]) { isOther[v.name] = YES; }
+        }
+    }
+    for (Instruction *i in self.all) {
+        if (![i.op isEqualToString:@"alloca"]) { continue; }
+        if (!isOther[i.name]) { self.slotOf[i.name] = [self local:i.type.kind] + 1; continue; }
+        UInteger a = MAX([i.type alignment], (UInteger)8); self.room = (self.room + a - 1) / a * a; self.roomOf[i.name] = self.room + 1; self.room += [i.type size];
+    }
+    self.room = (self.room + 15) / 16 * 16;
+    if (self.room > 0) { self.base = [self local:PointerKind]; }
+    [self place];
+    for (UInteger n = 0; n < self.all.count; n++) {
+        Instruction *i = self.all[n];
+        if (i.name.length == 0 || self.isInside[n] || [i.op isEqualToString:@"alloca"]) { continue; }
+        Kind k = [self kind:i];
+        if (k == StructKind) { for (UInteger p = 0; p < i.type.parts.count; p++) { UInteger l = [self local:i.type.parts[p].kind]; if (p == 0) { self.localOf[i.name] = l + 1; } } continue; }
+        if (k == RowKind) { [self wrong:@"a row as a value is not supported" at:i]; return; }
+        if (k != NoKind) { self.localOf[i.name] = [self local:k] + 1; }
+    }
+}
++ (BOOL)writes:(Instruction *)i
+{
+    if ([@[@"store", @"atomicrmw"] containsObject:i.op]) { return YES; }
+    if (![i.op isEqualToString:@"call"]) { return NO; }
+    // these only work something out
+    return ![i.how hasPrefix:@"llvm."] || [i.how hasPrefix:@"llvm.mem"] || [i.how hasPrefix:@"llvm.wasm."];
+}
+- (BOOL)isPure:(Instruction *)i { return ![@[@"store", @"atomicrmw", @"call", @"phi", @"alloca", @"fence"] containsObject:i.op] && ![i ends]; }
+- (BOOL)mayMove:(Instruction *)a over:(Instruction *)b
+{
+    if (![a.op isEqualToString:@"load"]) { return YES; }
+    BOOL isSlot = self.slotOf[a.values[0].name] > 0 && a.values[0].form == LocalValue;
+    if (isSlot) { return ![b.op isEqualToString:@"store"] || b.values[1].form != LocalValue || ![b.values[1].name isEqualToString:a.values[0].name]; }
+    if ([b.op isEqualToString:@"store"] && b.values[1].form == LocalValue) { if (self.slotOf[b.values[1].name] > 0) { return YES; } }
+    return ![Body writes:b];
+}
+/// Which values stand inside of an expression. From the end of each block on: then it is known where the one who uses it stands.
+- (void)place
+{
+    UInteger first = 0;
+    for (UInteger k = 0; k < self.flow.order.count; k++) {
+        UInteger count = [self.flow block:k].body.count; MutableArray<UInteger> *spot = [MutableArray array]; MutableDictionary<String *, UInteger> *user = [MutableDictionary dictionary];
+        for (UInteger n = 0; n < count; n++) { [spot addObject:first + n]; }
+        for (UInteger n = count; n > 0; n--) {
+            UInteger at = first + n - 1; Instruction *i = self.all[at];
+            BOOL mayBe = i.name.length > 0 && [self isPure:i] && [self kind:i] != StructKind; if (mayBe) { mayBe = self.usesOf[i.name] == 1 && user[i.name] > 0; }
+            if (mayBe) {
+                UInteger to = spot[user[i.name] - 1]; BOOL fine = YES;
+                for (UInteger m = at + 1; m < to; m++) { if (!self.isInside[m] && ![self mayMove:i over:self.all[m]]) { fine = NO; break; } }
+                if (fine) { self.isInside[at] = YES; spot[n - 1] = to; }
+            }
+            // what is needed twice has to be in a local
+            BOOL isTwice = [i.op isEqualToString:@"phi"] || [i.op isEqualToString:@"fcmp"] || [self kind:i] == StructKind || ([i.op isEqualToString:@"call"] && [i.how hasPrefix:@"llvm."]) || [i.op isEqualToString:@"switch"] || ([i.op isEqualToString:@"store"] && i.type.kind == StructKind);
+            if (!isTwice) { for (Value *v in i.values) { if (v.form == LocalValue) { user[v.name] = n; } } }
+        }
+        first += count;
+    }
+}
+
+- (void)get:(UInteger)local { [self.out byte:0x20]; [self.out count:local]; }
+- (void)set:(UInteger)local { [self.out byte:0x21]; [self.out count:local]; }
+- (void)zero:(Kind)k { [self number:0 kind:k]; }
+- (void)number:(UInt64)n kind:(Kind)k
+{
+    if (k == LongKind) { [self.out byte:0x42]; [self.out whole:n >= 9223372036854775808 ? -(Int64)(~n) - 1 : (Int64)n]; return; }
+    if (k == FloatKind) { [self.out byte:0x43]; [self.out plain:n bytes:4]; return; }
+    if (k == DoubleKind) { [self.out byte:0x44]; [self.out plain:n bytes:8]; return; }
+    [self.out byte:0x41]; [self.out whole:n >= 2147483648 ? (Int64)n - 4294967296 : (Int64)n];
+}
+- (void)push:(Value *)v
+{
+    switch (v.form) {
+        case NumberValue: [self number:v.number kind:v.type.kind]; return;
+        case NothingValue: [self zero:v.type.kind]; return;
+        case GlobalValue: [self number:[self.needs address:v.name] kind:PointerKind]; return;
+        case StructValue: [self wrong:@"a struct stands where a number should" at:nil]; return;
+        case LocalValue: break;
+    }
+    UInteger made = self.madeAt[v.name];
+    if (made > 0) { if (self.isInside[made - 1]) { [self work:self.all[made - 1]]; return; } }
+    if (self.roomOf[v.name] > 0) { [self address:v]; if (self.extra > 0) { [self number:self.extra kind:PointerKind]; [self.out byte:0x6a]; } return; }
+    UInteger l = self.localOf[v.name]; if (l == 0) { [self wrong:[String stringWithFormat:@"`%%%@` has no value", v.name] at:nil]; return; }
+    [self get:l - 1];
+}
+- (void)push:(Value *)v part:(UInteger)n
+{
+    if (v.type.kind != StructKind) { [self push:v]; return; }
+    switch (v.form) {
+        case NothingValue: case NumberValue: case GlobalValue: [self zero:v.type.parts[n].kind]; return;
+        case StructValue: [self push:v.parts[n]]; return;
+        case LocalValue: { UInteger l = self.localOf[v.name]; if (l == 0) { [self wrong:[String stringWithFormat:@"`%%%@` has no value", v.name] at:nil]; return; } [self get:l - 1 + n]; return; }
+    }
+}
+- (void)address:(Value *)v
+{
+    self.extra = 0;
+    if (v.form == LocalValue) {
+        if (self.roomOf[v.name] > 0) { [self get:self.base]; self.extra = self.roomOf[v.name] - 1; return; }
+        UInteger made = self.madeAt[v.name];
+        if (made > 0) { if (self.isInside[made - 1] && [self.all[made - 1].op isEqualToString:@"getelementptr"]) { [self path:self.all[made - 1]]; return; } }
+    }
+    [self push:v]; self.extra = 0;
+}
+/// `getelementptr`: the address, and what is known beforehand in `extra`
+- (void)path:(Instruction *)i
+{
+    [self address:i.values[0]]; UInt64 known = self.extra; Type *t = i.type;
+    for (UInteger k = 1; k < i.values.count; k++) {
+        Value *v = i.values[k]; UInt64 size = 0;
+        if (k == 1) { size = [t size]; }
+        else if (t.kind == StructKind) { known += [t start:(UInteger)v.number]; Type *next = t.parts[(UInteger)v.number]; t = next; continue; }
+        else if (t.kind == RowKind) { Type *next = t.parts[0]; t = next; size = [t size]; }
+        else { [self wrong:@"this has no parts" at:i]; return; }
+        if (v.form == NumberValue) { known = (known + ((v.number & 0xffffffff) * size)) & 0xffffffff; continue; }
+        [self push:v]; if (v.type.kind == LongKind) { [self.out byte:0xa7]; }
+        UInt64 shift = 0; while (((UInt64)1 << shift) < size) { shift += 1; }
+        if (((UInt64)1 << shift) == size) { if (shift > 0) { [self number:shift kind:IntKind]; [self.out byte:0x74]; } } else { [self number:size kind:IntKind]; [self.out byte:0x6c]; }
+        [self.out byte:0x6a];
+    }
+    // one that goes back cannot be told to a load, which only adds
+    if (known >= 2147483648) { [self number:known kind:PointerKind]; [self.out byte:0x6a]; known = 0; }
+    self.extra = known;
+}
+- (void)cut:(Kind)k
+{
+    if (k != BitKind && k != ByteKind && k != ShortKind) { return; }
+    [self number:k == BitKind ? 1 : k == ByteKind ? 255 : 65535 kind:IntKind]; [self.out byte:0x71];
+}
+- (void)signed:(Kind)k
+{
+    if (k == ByteKind) { [self.out byte:0xc0]; } else if (k == ShortKind) { [self.out byte:0xc1]; }
+    else if (k == BitKind) { [self number:31 kind:IntKind]; [self.out byte:0x74]; [self number:31 kind:IntKind]; [self.out byte:0x75]; }
+}
+- (void)load:(Kind)k extra:(UInt64)extra
+{
+    UInt64 op = k == LongKind ? 0x29 : k == FloatKind ? 0x2a : k == DoubleKind ? 0x2b : k == BitKind || k == ByteKind ? 0x2d : k == ShortKind ? 0x2f : 0x28;
+    [self.out byte:op]; [self.out count:0]; [self.out count:extra];
+}
+- (void)store:(Kind)k extra:(UInt64)extra
+{
+    UInt64 op = k == LongKind ? 0x37 : k == FloatKind ? 0x38 : k == DoubleKind ? 0x39 : k == BitKind || k == ByteKind ? 0x3a : k == ShortKind ? 0x3b : 0x36;
+    [self.out byte:op]; [self.out count:0]; [self.out count:extra];
+}
+- (void)binary:(Instruction *)i
+{
+    Kind k = i.type.kind; Array<String *> *all = [Body math]; UInteger n = 0; while (n < all.count && ![all[n] isEqualToString:i.op]) { n += 1; }
+    BOOL isSigned = [@[@"sdiv", @"srem", @"ashr"] containsObject:i.op];
+    for (Value *v in i.values) { [self push:v]; if (isSigned) { [self signed:k]; } }
+    Array<UInt64> *ints = @[0x6a, 0x6b, 0x6c, 0x6e, 0x6d, 0x70, 0x6f, 0x71, 0x72, 0x73, 0x74, 0x76, 0x75]; Array<UInt64> *longs = @[0x7c, 0x7d, 0x7e, 0x80, 0x7f, 0x82, 0x81, 0x83, 0x84, 0x85, 0x86, 0x88, 0x87];
+    if (n >= 13) { [self.out byte:(k == FloatKind ? 0x92 : 0xa0) + (UInt64)n - 13]; return; }
+    [self.out byte:k == LongKind ? longs[n] : ints[n]];
+    if (isSigned || [@[@"add", @"sub", @"mul", @"shl"] containsObject:i.op]) { [self cut:k]; }
+}
+- (void)compare:(Instruction *)i
+{
+    Kind k = i.values[0].type.kind; BOOL isLong = k == LongKind;
+    if (i.values[1].form != LocalValue && i.values[1].form != GlobalValue && i.values[1].number == 0 && [i.how isEqualToString:@"eq"]) { [self push:i.values[0]]; [self.out byte:isLong ? 0x50 : 0x45]; return; }
+    Array<String *> *all = @[@"eq", @"ne", @"slt", @"ult", @"sgt", @"ugt", @"sle", @"ule", @"sge", @"uge"]; UInteger n = 0; while (n < all.count && ![all[n] isEqualToString:i.how]) { n += 1; }
+    if (n == all.count) { [self wrong:[String stringWithFormat:@"`icmp %@` is not known", i.how] at:i]; return; }
+    for (Value *v in i.values) { [self push:v]; if ([i.how hasPrefix:@"s"]) { [self signed:k]; } }
+    [self.out byte:(isLong ? 0x51 : 0x46) + (UInt64)n];
+}
+- (void)comparePointed:(Instruction *)i
+{
+    UInt64 eq = i.values[0].type.kind == FloatKind ? 0x5b : 0x61; String *h = i.how; Array<String *> *names = @[@"eq", @"ne", @"lt", @"gt", @"le", @"ge"];
+    if ([h isEqualToString:@"true"] || [h isEqualToString:@"false"]) { [self number:[h isEqualToString:@"true"] ? 1 : 0 kind:IntKind]; return; }
+    if ([h isEqualToString:@"ord"] || [h isEqualToString:@"uno"]) {
+        BOOL ordered = [h isEqualToString:@"ord"];
+        for (Value *v in i.values) { [self push:v]; [self push:v]; [self.out byte:ordered ? eq : eq + 1]; } [self.out byte:ordered ? 0x71 : 0x72]; return;
+    }
+    if ([h isEqualToString:@"one"] || [h isEqualToString:@"ueq"]) {
+        for (UInt64 op = 2; op < 4; op++) { for (Value *v in i.values) { [self push:v]; } [self.out byte:eq + op]; } [self.out byte:0x72]; if ([h isEqualToString:@"ueq"]) { [self.out byte:0x45]; } return;
+    }
+    // `ult`: not greater or equal, which one that is no number is not either
+    String *what = [h substringFromIndex:1]; BOOL turns = h[0] == 'u' && ![h isEqualToString:@"une"];
+    if (turns) { what = [what isEqualToString:@"lt"] ? @"ge" : [what isEqualToString:@"gt"] ? @"le" : [what isEqualToString:@"le"] ? @"gt" : @"lt"; }
+    for (UInteger n = 0; n < names.count; n++) {
+        if (![names[n] isEqualToString:what]) { continue; }
+        for (Value *v in i.values) { [self push:v]; } [self.out byte:eq + (UInt64)n]; if (turns) { [self.out byte:0x45]; } return;
+    }
+    [self wrong:[String stringWithFormat:@"`fcmp %@` is not known", h] at:i];
+}
+- (void)convert:(Instruction *)i
+{
+    Value *v = i.values[0]; Kind from = v.type.kind; Kind to = i.type.kind; String *op = i.op; BOOL isLong = from == LongKind; BOOL toLong = to == LongKind; [self push:v];
+    if ([op isEqualToString:@"trunc"]) { if (isLong) { [self.out byte:0xa7]; } [self cut:to]; return; }
+    if ([op isEqualToString:@"zext"] || [op isEqualToString:@"ptrtoint"]) { if (toLong && !isLong) { [self.out byte:0xad]; } return; }
+    if ([op isEqualToString:@"inttoptr"]) { if (isLong) { [self.out byte:0xa7]; } return; }
+    if ([op isEqualToString:@"sext"]) { [self signed:from]; if (toLong) { [self.out byte:0xac]; } else { [self cut:to]; } return; }
+    if ([op isEqualToString:@"fptrunc"]) { [self.out byte:0xb6]; return; }
+    if ([op isEqualToString:@"fpext"]) { [self.out byte:0xbb]; return; }
+    if ([op isEqualToString:@"bitcast"]) {
+        if (from == DoubleKind && toLong) { [self.out byte:0xbd]; } else if (isLong && to == DoubleKind) { [self.out byte:0xbf]; }
+        else if (from == FloatKind && to == IntKind) { [self.out byte:0xbc]; } else if (from == IntKind && to == FloatKind) { [self.out byte:0xbe]; }
+        else if ([Body typeOf:from] != [Body typeOf:to]) { [self wrong:@"this `bitcast` is not supported" at:i]; }
+        return;
+    }
+    if ([op isEqualToString:@"fptoui"] || [op isEqualToString:@"fptosi"]) {
+        [self.out byte:0xfc]; [self.out byte:(toLong ? 4 : 0) + (from == DoubleKind ? 2 : 0) + ([op isEqualToString:@"fptoui"] ? 1 : 0)]; [self cut:to]; return;
+    }
+    BOOL isSigned = [op isEqualToString:@"sitofp"]; if (isSigned) { [self signed:from]; }
+    [self.out byte:(to == FloatKind ? 0xb2 : 0xb7) + (isLong ? 2 : 0) + (isSigned ? 0 : 1)];
+}
+- (void)work:(Instruction *)i
+{
+    String *op = i.op;
+    if ([op isEqualToString:@"load"]) {
+        Value *p = i.values[0]; if (p.form == LocalValue) { UInteger s = self.slotOf[p.name]; if (s > 0) { [self get:s - 1]; return; } }
+        [self address:p]; [self load:i.type.kind extra:self.extra]; return;
+    }
+    if ([op isEqualToString:@"getelementptr"]) { [self path:i]; if (self.extra > 0) { [self number:self.extra kind:PointerKind]; [self.out byte:0x6a]; self.extra = 0; } return; }
+    if ([op isEqualToString:@"icmp"]) { [self compare:i]; return; }
+    if ([op isEqualToString:@"fcmp"]) { [self comparePointed:i]; return; }
+    if ([op isEqualToString:@"select"]) { [self push:i.values[1]]; [self push:i.values[2]]; [self push:i.values[0]]; [self.out byte:0x1b]; return; }
+    if ([op isEqualToString:@"extractvalue"]) { [self push:i.values[0] part:i.place]; return; }
+    if ([op isEqualToString:@"freeze"]) { [self push:i.values[0]]; return; }
+    if ([op isEqualToString:@"fneg"]) { [self push:i.values[0]]; [self.out byte:i.type.kind == FloatKind ? 0x8c : 0x9a]; return; }
+    if ([[Body math] containsObject:op]) { [self binary:i]; return; }
+    [self convert:i];
+}
+- (Kind)kind:(Instruction *)i { return [i.op isEqualToString:@"getelementptr"] || [i.op isEqualToString:@"alloca"] ? PointerKind : i.type.kind; }
+/// Puts what is on top into the locals of `i`, or away
+- (void)keep:(Instruction *)i
+{
+    Kind k = [self kind:i]; UInteger n = k == NoKind ? 0 : k == StructKind ? i.type.parts.count : 1; UInteger l = i.name.length > 0 ? self.localOf[i.name] : 0;
+    for (UInteger p = n; p > 0; p--) { if (l > 0) { [self set:l + p - 2]; } else { [self.out byte:0x1a]; } }
+}
+- (void)checked:(Instruction *)i name:(String *)name
+{
+    Value *a = i.values[0]; Value *b = i.values[1]; Kind k = a.type.kind; BOOL isLong = k == LongKind; UInteger r = self.localOf[i.name] - 1; BOOL isSigned = [name hasPrefix:@"llvm.s"]; UInt64 half = isLong ? 9223372036854775807 : 2147483647;
+    if (k != LongKind && k != IntKind) { [self wrong:@"this is only supported for 32 and 64 bits" at:i]; return; }
+    // the same numbers of instructions for both, a little further on
+    UInt64 add = isLong ? 0x7c : 0x6a; UInt64 xor = isLong ? 0x85 : 0x73; UInt64 and = isLong ? 0x83 : 0x71; UInt64 below = isLong ? 0x53 : 0x48; BOOL isKnown = b.form == NumberValue; BOOL isMinus = isKnown && b.number > half;
+    if ([name containsString:@"add"] || [name containsString:@"sub"]) {
+        BOOL adds = [name containsString:@"add"];
+        [self push:a]; [self push:b]; [self.out byte:adds ? add : add + 1]; [self set:r];
+        if (!isSigned) { if (adds) { [self get:r]; [self push:a]; } else { [self push:a]; [self push:b]; } [self.out byte:below + 1]; }
+        else if (isKnown) { [self get:r]; [self push:a]; [self.out byte:adds != isMinus ? below : below + 2]; }
+        else if (adds) { [self push:a]; [self get:r]; [self.out byte:xor]; [self push:b]; [self get:r]; [self.out byte:xor]; [self.out byte:and]; [self zero:k]; [self.out byte:below]; }
+        else { [self push:a]; [self push:b]; [self.out byte:xor]; [self push:a]; [self get:r]; [self.out byte:xor]; [self.out byte:and]; [self zero:k]; [self.out byte:below]; }
+        [self set:r + 1]; return;
+    }
+    if (!isLong) {
+        // the product of two numbers of 32 bits always fits in 64
+        UInteger w = [self spare:LongKind not:0]; for (Value *v in i.values) { [self push:v]; [self.out byte:isSigned ? 0xac : 0xad]; } [self.out byte:0x7e]; [self set:w]; [self get:w]; [self.out byte:0xa7]; [self set:r];
+        [self get:w]; if (isSigned) { [self get:r]; [self.out byte:0xac]; [self.out byte:0x52]; } else { [self number:0xffffffff kind:LongKind]; [self.out byte:0x56]; }
+        [self set:r + 1]; return;
+    }
+    [self push:a]; [self push:b]; [self.out byte:0x7e]; [self set:r];
+    if (!isSigned && isKnown && b.number > 0) { [self push:a]; [self number:18446744073709551615 / b.number kind:LongKind]; [self.out byte:0x56]; [self set:r + 1]; return; }
+    // two small numbers fit; else dividing it again has to give what it was
+    if (isSigned) { for (Value *v in i.values) { [self push:v]; [self number:2147483648 kind:LongKind]; [self.out byte:0x7c]; } } else { [self push:a]; [self push:b]; }
+    [self.out byte:0x84]; [self number:4294967296 kind:LongKind]; [self.out byte:0x54]; [self.out byte:0x04]; [self.out byte:0x7f]; [self zero:IntKind]; [self.out byte:0x05];
+    [self push:b]; [self.out byte:0x50]; [self.out byte:0x04]; [self.out byte:0x7f]; [self zero:IntKind]; [self.out byte:0x05];
+    if (isSigned) {
+        // the one division that does not fit, and stops
+        [self push:b]; [self number:18446744073709551615 kind:LongKind]; [self.out byte:0x51]; [self.out byte:0x04]; [self.out byte:0x7f]; [self push:a]; [self number:9223372036854775808 kind:LongKind]; [self.out byte:0x51]; [self.out byte:0x05];
+    }
+    [self get:r]; [self push:b]; [self.out byte:isSigned ? 0x7f : 0x80]; [self push:a]; [self.out byte:0x52];
+    if (isSigned) { [self.out byte:0x0b]; }
+    [self.out byte:0x0b]; [self.out byte:0x0b]; [self set:r + 1];
+}
+/// What LLVM has itself. `NO` if it is not known
+- (BOOL)builtIn:(Instruction *)i name:(String *)name
+{
+    Array<Value *> *v = i.values; Kind k = v.count > 0 ? v[0].type.kind : NoKind; BOOL isLong = k == LongKind;
+    if ([name hasPrefix:@"llvm.assume"] || [name hasPrefix:@"llvm.lifetime"] || [name hasPrefix:@"llvm.dbg"] || [name hasPrefix:@"llvm.experimental.noalias"] || [name hasPrefix:@"llvm.prefetch"]) { return YES; }
+    if ([name isEqualToString:@"llvm.trap"]) { [self.out byte:0]; return YES; }
+    if ([name containsString:@".with.overflow."]) { [self checked:i name:name]; return YES; }
+    if ([name hasPrefix:@"llvm.threadlocal.address"] || [name hasPrefix:@"llvm.expect"]) { [self push:v[0]]; [self keep:i]; return YES; }
+    if ([name hasPrefix:@"llvm.memcpy"] || [name hasPrefix:@"llvm.memmove"] || [name hasPrefix:@"llvm.memset"]) {
+        for (UInteger n = 0; n < 3; n++) { [self push:v[n]]; if (v[n].type.kind == LongKind) { [self.out byte:0xa7]; } }
+        [self.out byte:0xfc]; if ([name hasPrefix:@"llvm.memset"]) { [self.out byte:11]; [self.out byte:0]; } else { [self.out byte:10]; [self.out byte:0]; [self.out byte:0]; } return YES;
+    }
+    if ([name isEqualToString:@"llvm.wasm.memory.size.i32"]) { [self.out byte:0x3f]; [self.out byte:0]; [self keep:i]; return YES; }
+    if ([name isEqualToString:@"llvm.wasm.memory.grow.i32"]) { [self push:v[1]]; [self.out byte:0x40]; [self.out byte:0]; [self keep:i]; return YES; }
+    Array<String *> *starts = @[@"llvm.ctlz.", @"llvm.cttz.", @"llvm.ctpop.", @"llvm.fabs.", @"llvm.ceil.", @"llvm.floor.", @"llvm.trunc.", @"llvm.rint.", @"llvm.sqrt.", @"llvm.nearbyint."];
+    Array<UInt64> *ops = @[0x67, 0x68, 0x69, 0x8b, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x90];
+    for (UInteger n = 0; n < starts.count; n++) {
+        if (![name hasPrefix:starts[n]]) { continue; }
+        if (n < 3 && k != LongKind && k != IntKind) { return NO; }
+        [self push:v[0]]; [self.out byte:ops[n] + (n < 3 ? (isLong ? 0x12 : 0) : k == DoubleKind ? 0x0e : 0)]; [self keep:i]; return YES;
+    }
+    if ([name hasPrefix:@"llvm.copysign."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa6 : 0x98]; [self keep:i]; return YES; }
+    Array<String *> *sides = @[@"llvm.smin.", @"llvm.smax.", @"llvm.umin.", @"llvm.umax."]; Array<UInt64> *asks = @[0x48, 0x4a, 0x49, 0x4b];
+    for (UInteger n = 0; n < sides.count; n++) {
+        if (![name hasPrefix:sides[n]] || (k != LongKind && k != IntKind)) { continue; }
+        for (int t = 0; t < 2; t++) { [self push:v[0]]; [self push:v[1]]; } [self.out byte:asks[n] + (isLong ? 0x0b : 0)]; [self.out byte:0x1b]; [self keep:i]; return YES;
+    }
+    return NO;
+}
+- (void)call:(Instruction *)i
+{
+    if ([i.how hasPrefix:@"llvm."]) { if (![self builtIn:i name:i.how]) { [self wrong:[String stringWithFormat:@"`%@` is not supported yet", i.how] at:i]; } return; }
+    for (Value *v in i.values) { [self push:v]; }
+    [self.out byte:0x10]; [self.out count:[self.needs function:i.how]]; [self keep:i];
+}
+- (void)statement:(Instruction *)i
+{
+    String *op = i.op;
+    if ([op isEqualToString:@"phi"] || [op isEqualToString:@"alloca"] || [op isEqualToString:@"fence"]) { return; }
+    if ([op isEqualToString:@"call"]) { [self call:i]; return; }
+    if ([op isEqualToString:@"store"]) {
+        Value *p = i.values[1];
+        if (p.form == LocalValue) { UInteger s = self.slotOf[p.name]; if (s > 0) { [self push:i.values[0]]; [self set:s - 1]; return; } }
+        UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1;
+        for (UInteger n = 0; n < parts; n++) {
+            [self address:p]; UInt64 extra = self.extra + (i.type.kind == StructKind ? [i.type start:n] : 0); [self push:i.values[0] part:n];
+            [self store:i.type.kind == StructKind ? i.type.parts[n].kind : i.type.kind extra:extra];
+        }
+        return;
+    }
+    if ([op isEqualToString:@"atomicrmw"]) {
+        // there is one thread
+        UInteger p = [self spare:PointerKind not:0]; Kind k = i.type.kind; UInteger was = [self spare:k not:p]; [self push:i.values[0]]; [self set:p]; [self get:p]; [self load:k extra:0]; [self set:was]; [self get:p];
+        Array<String *> *known = @[@"add", @"sub", @"and", @"or", @"xor"]; Array<UInt64> *ints = @[0x6a, 0x6b, 0x71, 0x72, 0x73]; Array<UInt64> *longs = @[0x7c, 0x7d, 0x83, 0x84, 0x85]; BOOL isKnown = [i.how isEqualToString:@"xchg"];
+        if (isKnown) { [self push:i.values[1]]; }
+        for (UInteger n = 0; n < known.count; n++) { if ([known[n] isEqualToString:i.how]) { isKnown = YES; [self get:was]; [self push:i.values[1]]; [self.out byte:k == LongKind ? longs[n] : ints[n]]; [self cut:k]; } }
+        if (!isKnown) { [self wrong:[String stringWithFormat:@"`atomicrmw %@` is not supported yet", i.how] at:i]; return; }
+        [self store:k extra:0]; if (i.name.length > 0) { if (self.usesOf[i.name] > 0) { [self get:was]; [self keep:i]; } } return;
+    }
+    if (self.usesOf[i.name] == 0) { return; }
+    if ([self kind:i] == StructKind) {
+        BOOL puts = [op isEqualToString:@"insertvalue"];
+        if (!puts && ![op isEqualToString:@"load"]) { [self wrong:[String stringWithFormat:@"`%@` of a struct is not supported yet", op] at:i]; return; }
+        for (UInteger n = 0; n < i.type.parts.count; n++) {
+            if (puts) { if (n == i.place) { [self push:i.values[1]]; } else { [self push:i.values[0] part:n]; } }
+            else { [self address:i.values[0]]; [self load:i.type.parts[n].kind extra:self.extra + [i.type start:n]]; }
+        }
+        [self keep:i]; return;
+    }
+    [self work:i]; [self keep:i];
+}
+
+- (UInteger)depth:(UInteger)to { for (UInteger i = self.open.count; i > 0; i--) { if (self.open[i - 1] == to + 1) { return self.open.count - i; } } [self wrong:@"a jump leads nowhere" at:nil]; return 0; }
+/// Is `to` reached by leaving something, and not by standing here?
+- (BOOL)isLeft:(UInteger)to from:(UInteger)k { return to <= k || self.flow.isMet[to]; }
+- (BOOL)hasChoice:(UInteger)to { Block *b = [self.flow block:to]; return [b.body[0].op isEqualToString:@"phi"]; }
+/// What each `phi` of `to` is, coming from `k`: all are worked out before any is set
+- (void)choices:(UInteger)to from:(UInteger)k
+{
+    Block *b = [self.flow block:to]; String *here = [self.flow block:k].name; MutableArray<Instruction *> *set = [MutableArray array];
+    for (Instruction *i in b.body) {
+        if (![i.op isEqualToString:@"phi"]) { break; }
+        if (self.usesOf[i.name] == 0) { continue; }
+        for (UInteger n = 0; n < i.labels.count; n++) {
+            if (![i.labels[n] isEqualToString:here]) { continue; }
+            UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1; for (UInteger p = 0; p < parts; p++) { [self push:i.values[n] part:p]; }
+            [set addObject:i]; break;
+        }
+    }
+    for (UInteger n = set.count; n > 0; n--) { [self keep:set[n - 1]]; }
+}
+- (void)go:(String *)label from:(UInteger)k
+{
+    UInteger to = [self.flow place:label]; [self choices:to from:k];
+    if ([self isLeft:to from:k]) { UInteger d = [self depth:to]; [self.out byte:0x0c]; [self.out count:d]; } else { [self tree:to]; }
+}
+- (void)leaveRoom { if (self.room > 0) { [self get:self.base]; [self number:self.room kind:IntKind]; [self.out byte:0x6a]; [self.out byte:0x24]; [self.out count:0]; } }
+- (void)ending:(UInteger)k
+{
+    Instruction *i = [self.flow block:k].body.lastObject; String *op = i.op;
+    if ([op isEqualToString:@"unreachable"]) { [self.out byte:0]; return; }
+    if ([op isEqualToString:@"ret"]) {
+        if (i.values.count > 0) { UInteger parts = i.values[0].type.kind == StructKind ? i.values[0].type.parts.count : 1; for (UInteger p = 0; p < parts; p++) { [self push:i.values[0] part:p]; } }
+        [self leaveRoom]; [self.out byte:0x0f]; return;
+    }
+    if ([op isEqualToString:@"switch"]) {
+        for (UInteger n = 1; n < i.labels.count; n++) { [self push:i.values[0]]; [self push:i.values[n]]; [self.out byte:i.values[0].type.kind == LongKind ? 0x51 : 0x46]; [self.out byte:0x04]; [self.out byte:0x40]; [self.open addObject:0]; [self go:i.labels[n] from:k]; [self.out byte:0x05]; }
+        [self go:i.labels[0] from:k]; for (UInteger n = 1; n < i.labels.count; n++) { [self.out byte:0x0b]; [self.open removeLastObject]; }
+        return;
+    }
+    if (i.labels.count == 1) { [self go:i.labels[0] from:k]; return; }
+    UInteger yes = [self.flow place:i.labels[0]]; UInteger no = [self.flow place:i.labels[1]]; [self push:i.values[0]];
+    if ([self isLeft:yes from:k] && ![self hasChoice:yes]) { UInteger d = [self depth:yes]; [self.out byte:0x0d]; [self.out count:d]; [self go:i.labels[1] from:k]; return; }
+    if ([self isLeft:no from:k] && ![self hasChoice:no]) { UInteger d = [self depth:no]; [self.out byte:0x45]; [self.out byte:0x0d]; [self.out count:d]; [self go:i.labels[0] from:k]; return; }
+    [self.out byte:0x04]; [self.out byte:0x40]; [self.open addObject:0]; [self go:i.labels[0] from:k]; [self.out byte:0x05]; [self go:i.labels[1] from:k]; [self.out byte:0x0b]; [self.open removeLastObject];
+}
+- (void)within:(UInteger)k behind:(Array<UInteger> *)met from:(UInteger)n
+{
+    if (n == met.count) {
+        for (Instruction *i in [self.flow block:k].body) { if ([i ends]) { break; } UInteger at = i.name.length > 0 ? self.madeAt[i.name] : 0; BOOL isIn = NO; if (at > 0) { isIn = self.isInside[at - 1]; } if (!isIn) { [self statement:i]; } }
+        [self ending:k]; return;
+    }
+    [self.out byte:0x02]; [self.out byte:0x40]; [self.open addObject:met[n] + 1]; [self within:k behind:met from:n + 1]; [self.out byte:0x0b]; [self.open removeLastObject]; [self tree:met[n]];
+}
+- (void)tree:(UInteger)k
+{
+    // what is met by several ways stands behind this one: the last of them outermost
+    MutableArray<UInteger> *met = [MutableArray array]; for (UInteger i = self.flow.order.count; i > k + 1; i--) { if (self.flow.isMet[i - 1] && self.flow.above[i - 1] == k) { [met addObject:i - 1]; } }
+    if (!self.flow.isLoop[k]) { [self within:k behind:met from:0]; return; }
+    [self.out byte:0x03]; [self.out byte:0x40]; [self.open addObject:k + 1]; [self within:k behind:met from:0]; [self.out byte:0x0b]; [self.open removeLastObject];
+}
+- (Bytes *)written
+{
+    if (self.function.why.length > 0) { [self.module wrong:[String stringWithFormat:@"in `%@`: %@", self.function.name, self.function.why] line:0]; return self.out; }
+    if (self.flow.why.length > 0) { [self wrong:self.flow.why at:nil]; return self.out; }
+    [self collect]; if (self.module.why.length > 0) { return self.out; }
+    if (self.room > 0) { [self.out byte:0x23]; [self.out count:0]; [self number:self.room kind:IntKind]; [self.out byte:0x6b]; [self set:self.base]; [self get:self.base]; [self.out byte:0x24]; [self.out count:0]; }
+    [self tree:0]; [self.out byte:0]; [self.out byte:0x0b];
+    if (self.needs.why.length > 0) { [self wrong:self.needs.why at:nil]; }
+    Bytes *all = [[Bytes alloc] init]; Bytes *locals = [[Bytes alloc] init]; UInteger rows = 0; UInteger n = 0;
+    while (n < self.kinds.count) { UInteger m = n; while (m < self.kinds.count && [Body typeOf:self.kinds[m]] == [Body typeOf:self.kinds[n]]) { m += 1; } [locals count:m - n]; [locals byte:[Body typeOf:self.kinds[n]]]; rows += 1; n = m; }
+    [all count:rows]; [all add:locals]; [all add:self.out]; return all;
+}
+@end

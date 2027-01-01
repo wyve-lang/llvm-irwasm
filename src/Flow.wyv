@@ -1,0 +1,76 @@
+// The jumps of a function as WebAssembly has them: blocks and loops that are left, and no labels to go to. After Norman Ramsey, "Beyond Relooper" (2022): what
+// a block dominates stands inside of it, and what several jumps lead to stands behind a `block` that they leave.
+
+#import "IR.wyv"
+
+@interface Flow : Object
+@property (strong) Function *function;
+@property (strong) MutableDictionary<String *, UInteger> *at;
+/// The blocks that can be reached, in an order where each stands behind what leads to it, but for the way back in a loop
+@property (strong) MutableArray<UInteger> *order;
+/// The place of each in that, and 1; or 0
+@property (strong) MutableArray<UInteger> *number;
+/// The block that every way to this one goes through last, by its place in `order`
+@property (strong) MutableArray<UInteger> *above;
+@property (strong) MutableArray<BOOL> *isLoop;
+@property (strong) MutableArray<BOOL> *isMet;
+/// By the place in `order`: where from, and where to
+@property (strong) MutableArray<UInteger> *from;
+@property (strong) MutableArray<UInteger> *to;
+@property (copy) String *why;
++ (Flow *)of:(Function *)f;
+/// The place of a label in `order`
+- (UInteger)place:(String *)label;
+- (Block *)block:(UInteger)k;
+- (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out;
+- (BOOL)is:(UInteger)a above:(UInteger)b;
+@end
+@implementation Flow
+- (UInteger)place:(String *)label { return self.number[self.at[label] - 1] - 1; }
+- (Block *)block:(UInteger)k { return self.function.blocks[self.order[k]]; }
+- (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out
+{
+    seen[b] = YES; Instruction *last = self.function.blocks[b].body.lastObject;
+    for (UInteger i = last.labels.count; i > 0; i--) {
+        UInteger k = self.at[last.labels[i - 1]];
+        if (k == 0) { self.why = [String stringWithFormat:@"there is no block `%%%@`", last.labels[i - 1]]; return; }
+        if (!seen[k - 1]) { [self visit:k - 1 seen:seen into:out]; }
+    }
+    [out addObject:b];
+}
+- (BOOL)is:(UInteger)a above:(UInteger)b { UInteger x = b; while (x > a) { x = self.above[x]; } return x == a; }
++ (Flow *)of:(Function *)f
+{
+    Flow *w = [[Flow alloc] init]; w.function = f; w.at = [MutableDictionary dictionary]; w.order = [MutableArray array]; w.number = [MutableArray array]; w.above = [MutableArray array];
+    w.isLoop = [MutableArray array]; w.isMet = [MutableArray array]; w.from = [MutableArray array]; w.to = [MutableArray array]; w.why = @"";
+    MutableArray<BOOL> *seen = [MutableArray array]; MutableArray<UInteger> *late = [MutableArray array];
+    for (UInteger i = 0; i < f.blocks.count; i++) { w.at[f.blocks[i].name] = i + 1; [seen addObject:NO]; [w.number addObject:0]; }
+    [w visit:0 seen:seen into:late];
+    if (w.why.length > 0) { return w; }
+    for (UInteger i = late.count; i > 0; i--) { [w.order addObject:late[i - 1]]; w.number[late[i - 1]] = w.order.count; [w.above addObject:0]; [w.isLoop addObject:NO]; [w.isMet addObject:NO]; }
+    for (UInteger k = 0; k < w.order.count; k++) { Instruction *last = [w block:k].body.lastObject; for (String *l in last.labels) { [w.from addObject:k]; [w.to addObject:[w place:l]]; } }
+    // what is above each, until nothing changes any more
+    MutableArray<BOOL> *known = [MutableArray array]; for (UInteger k = 0; k < w.order.count; k++) { [known addObject:k == 0]; }
+    BOOL changes = YES;
+    while (changes) {
+        changes = NO;
+        for (UInteger k = 1; k < w.order.count; k++) {
+            UInteger best = 0; BOOL any = NO;
+            for (UInteger e = 0; e < w.to.count; e++) {
+                if (w.to[e] != k || !known[w.from[e]]) { continue; }
+                UInteger a = w.from[e];
+                if (!any) { best = a; any = YES; continue; }
+                while (a != best) { if (a > best) { a = w.above[a]; } else { best = w.above[best]; } }
+            }
+            if (any && (!known[k] || w.above[k] != best)) { w.above[k] = best; known[k] = YES; changes = YES; }
+        }
+    }
+    MutableArray<UInteger> *ways = [MutableArray array]; for (UInteger k = 0; k < w.order.count; k++) { [ways addObject:0]; }
+    for (UInteger e = 0; e < w.to.count; e++) {
+        UInteger a = w.from[e]; UInteger b = w.to[e];
+        if (b <= a) { w.isLoop[b] = YES; if (![w is:b above:a]) { w.why = @"a loop that is entered at two places is not supported"; } } else { ways[b] += 1; }
+    }
+    for (UInteger k = 0; k < w.order.count; k++) { w.isMet[k] = ways[k] > 1; }
+    return w;
+}
+@end
