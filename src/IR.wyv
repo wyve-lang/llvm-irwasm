@@ -50,6 +50,14 @@ typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKin
 }
 @end
 
+/// The least and the most that a whole number can be, read with a sign; known only up to 2^62 either way. As Almide's `int_range` does it.
+@interface Span : Struct
+@property BOOL hasLow;
+@property BOOL hasHigh;
+@property Int64 low;
+@property Int64 high;
+@end
+
 typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue } Form;
 
 /// A value that is given to an instruction. `number` has the bits of a constant, also of one with a point.
@@ -95,6 +103,15 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property UInteger line;
 /// The places of `extractvalue` and `insertvalue`
 @property UInteger place;
+/// Of a `phi`: what it can be, as far as that is known
+@property BOOL hasLow;
+@property BOOL hasHigh;
+@property Int64 low;
+@property Int64 high;
+- (Span)span;
+- (void)note:(Span)s;
+/// Of a `getelementptr`: does it say that it stays inside of something?
+@property BOOL isWithin;
 + (Instruction *)op:(String *)op line:(UInteger)line;
 - (BOOL)ends;
 @end
@@ -105,6 +122,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
     i.values = [MutableArray array]; i.labels = [MutableArray array];
     return i;
 }
+- (Span)span { Span s = {self.hasLow, self.hasHigh, self.low, self.high}; return s; }
+- (void)note:(Span)s { self.hasLow = s.hasLow; self.hasHigh = s.hasHigh; self.low = s.low; self.high = s.high; }
 - (BOOL)ends { return [@[@"br", @"ret", @"unreachable", @"switch"] containsObject:self.op]; }
 @end
 
@@ -121,6 +140,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property (copy) String *name;
 @property (strong) Type *gives;
 @property (strong) MutableArray<Value *> *params;
+/// What each of them can be, if all who call it are known
+@property (strong) MutableArray<Span> *spans;
 /// None if it is only declared
 @property (strong) MutableArray<Block *> *blocks;
 /// Of one that the system has: from which module, and by what name
@@ -135,7 +156,7 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @implementation Function
 + (Function *)named:(String *)name
 {
-    Function *f = [[Function alloc] init]; f.name = name; f.gives = [Type plain:NoKind]; f.params = [MutableArray array]; f.blocks = [MutableArray array]; f.module = @""; f.symbol = @""; f.why = @"";
+    Function *f = [[Function alloc] init]; f.name = name; f.gives = [Type plain:NoKind]; f.params = [MutableArray array]; f.spans = [MutableArray array]; f.blocks = [MutableArray array]; f.module = @""; f.symbol = @""; f.why = @"";
     return f;
 }
 @end

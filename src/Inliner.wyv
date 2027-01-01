@@ -11,6 +11,10 @@
 /// 1 while the calls of a function are looked at, 2 after that
 @property (strong) MutableDictionary<String *, int> *state;
 @property UInteger copies;
+/// All that is reached, each behind what it calls
+@property (strong) MutableArray<Function *> *order;
+/// Goes down from `main`: what a function is called with is known once all who call it are done
+- (void)spread;
 + (void)run:(Module *)m from:(Function *)first;
 - (void)visit:(Function *)f;
 - (BOOL)isSmall:(Function *)f;
@@ -22,7 +26,19 @@
 @end
 
 @implementation Inliner
-+ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; [i visit:first]; }
++ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread]; }
+- (void)spread
+{
+    MutableDictionary<String *, BOOL> *isDone = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isLate = [MutableDictionary dictionary];
+    for (UInteger n = self.order.count; n > 0; n--) { Function *f = self.order[n - 1]; isDone[f.name] = YES; for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && isDone[i.how]) { isLate[i.how] = YES; } } } }
+    Calls *calls = [Calls none];
+    for (UInteger n = self.order.count; n > 0; n--) {
+        Function *f = self.order[n - 1]; [f.spans removeAllObjects];
+        // nothing is said of one that calls itself, or is called by what comes only now
+        if (n < self.order.count && !isLate[f.name]) { for (UInteger k = 0; k < f.params.count; k++) { UInteger at = calls.at[[String stringWithFormat:@"%@#%zu", f.name, k]]; Span s = {NO, NO, 0, 0}; if (at > 0) { s = calls.spans[at - 1]; } [f.spans addObject:s]; } }
+        [Tidy run:f noting:calls];
+    }
+}
 /// What only moves a variable to or from the stack is free
 - (BOOL)isSmall:(Function *)f
 {
@@ -57,7 +73,7 @@
     }
     // a block that was cut in two is left from its second part
     for (Block *b in out) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { for (UInteger k = 0; k < i.labels.count; k++) { UInteger e = endOf[i.labels[k]]; if (e > 0) { i.labels[k] = ends[e - 1]; } } } } }
-    f.blocks = out; [self joinStops:f]; [Tidy run:f]; self.state[f.name] = 2;
+    f.blocks = out; [self joinStops:f]; [Tidy run:f]; self.state[f.name] = 2; [self.order addObject:f];
 }
 - (void)joinStops:(Function *)f
 {
@@ -90,7 +106,7 @@
                 if (i.values.count > 0) { [what.values addObject:[self copy:i.values[0] with:given values:call.values front:front]]; [what.labels addObject:c.name]; }
                 Instruction *back = [Instruction op:@"br" line:i.line]; [back.labels addObject:after.name]; [c.body addObject:back]; continue;
             }
-            Instruction *j = [Instruction op:i.op line:i.line]; j.type = i.type; j.how = i.how; j.place = i.place; j.name = i.name.length > 0 ? [front stringByAppendingString:i.name] : @"";
+            Instruction *j = [Instruction op:i.op line:i.line]; j.type = i.type; j.how = i.how; j.place = i.place; j.isWithin = i.isWithin; [j note:[i span]]; j.name = i.name.length > 0 ? [front stringByAppendingString:i.name] : @"";
             for (Value *v in i.values) { [j.values addObject:[self copy:v with:given values:call.values front:front]]; }
             for (String *l in i.labels) { [j.labels addObject:[front stringByAppendingString:l]]; }
             [c.body addObject:j];

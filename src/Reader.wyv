@@ -269,7 +269,7 @@
         return i;
     }
     if ([op isEqualToString:@"select"]) { Value *c = [self typed]; [self expect:',']; Value *a = [self typed]; [self expect:',']; Value *b = [self typed]; [i.values addObject:c]; [i.values addObject:a]; [i.values addObject:b]; i.type = a.type; return i; }
-    if ([op isEqualToString:@"getelementptr"]) { i.type = [self type]; while ([self take:',']) { if ([self word].sort == '!') { break; } [i.values addObject:[self typed]]; } return i; }
+    if ([op isEqualToString:@"getelementptr"]) { i.isWithin = [[self word].text isEqualToString:@"inbounds"]; i.type = [self type]; while ([self take:',']) { if ([self word].sort == '!') { break; } [i.values addObject:[self typed]]; } return i; }
     if ([op isEqualToString:@"extractvalue"] || [op isEqualToString:@"insertvalue"]) {
         Value *v = [self typed]; [i.values addObject:v]; [self expect:',']; BOOL puts = [op isEqualToString:@"insertvalue"]; if (puts) { [i.values addObject:[self typed]]; [self expect:',']; }
         Result<Integer> *n = [[self next].text parseInteger]; i.place = (UInteger)[n valueOr:0];
