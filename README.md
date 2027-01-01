@@ -9,29 +9,36 @@ llvm-irwasm runtime/wyve.ll program.ll runtime/wasi.ll -o program.wasm
 
 `program.ll` is what `wyvec build program.wyv --target wasm32-wasip1 -o program.ll` writes. `runtime/wasi.ll` has the few functions of a C library that a program needs, for WASI preview 1. `runtime/wyve.ll` has short versions of some parts of Wyve's library; what comes first wins.
 
-This is a prototype. Of Wyve's tests, 179 run, and print what they print when LLVM compiles them. The others are refused with the reason, mostly vectors.
+This is a prototype. Of the programs in Wyve's `tests`, 198 run, and print what they print when LLVM compiles them. 24 are refused with the reason, mostly vectors.
 
 ## Measured
 
-Against the same seven programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself. An Apple Silicon Mac with Node, the fewest of 12 runs, on 2027-01-01. Less is better everywhere.
+Against the same seven programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself. An Apple Silicon Mac with Node, the median of 40 runs by turns, on 2027-01-02, with `develop` of Wyve at 97d5b390. Less is better everywhere.
 
 | | Mcycles | Almide | LLVM `-O3` | bytes | Almide | memory, MB | Almide |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `fib` | 307 | 354 | 336 | 5,418 | 5,618 | 0.3 | 0.4 |
-| `btrees` | 172 | 286 | 854 | 1,648 | 1,761 | 12.8 | 17.6 |
-| `spectralnorm` | 484 | 475 | 824 | 6,826 | 9,368 | 0.4 | 0.5 |
-| `nbody` | 161 | 158 | 160 | 7,768 | 11,710 | 0.3 | 0.4 |
-| `wordfreq` | 357 | 402 | 242 | 12,640 | 12,841 | 2.5 | 17.9 |
-| `strchurn` | 175 | 228 | 228 | 6,176 | 6,323 | 78.6 | 82.3 |
-| `jsonround` | 208 | 207 | 442 | 45,023 | 46,268 | 20.6 | 21.6 |
+| `fib` | 316 | 350 | 331 | 5,418 | 5,618 | 0.3 | 0.4 |
+| `btrees` | 168 | 280 | 194 | 1,648 | 1,761 | 12.8 | 17.6 |
+| `spectralnorm` | 478 | 474 | 766 | 6,826 | 9,368 | 0.4 | 0.5 |
+| `nbody` | 154 | 152 | 154 | 7,768 | 11,710 | 0.3 | 0.4 |
+| `wordfreq` | 350 | 397 | 241 | 12,594 | 12,841 | 2.0 | 17.9 |
+| `strchurn` | 172 | 226 | 206 | 6,176 | 6,323 | 78.6 | 82.3 |
+| `jsonround` | 209 | 207 | 211 | 45,032 | 46,268 | 20.6 | 21.6 |
 
-Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `spectralnorm` and `nbody` need 2% more. Things to know about the table:
+Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `spectralnorm`, `nbody` and `jsonround` need 1% more. Things to know about the table:
 
-- It does not compare compilers alone. The programs are built with `-Oz` by a `wyvec` that is not released yet. `btrees` needs a change that is not in `develop` either ([wyve#1031](https://github.com/wyve-lang/wyve/pull/1031)): without it, it is worse than Almide in all three, with 610 Mcycles, 3,933 bytes and 19.0 MB. The LLVM column is from before these changes.
+- It does not compare compilers alone. The programs are built with `-Oz` by a `wyvec` that is not released yet: 0.9.3 and 0.9.4 do not have all that is needed. Much of `btrees` comes from Wyve, where all objects of a pool go at once ([wyve#1031](https://github.com/wyve-lang/wyve/pull/1031)). The LLVM column has the same programs without `-Oz`.
 - `jsonround` leans on the library more than on this compiler: an array or object that is only filled and written is text from the beginning, where the compiler of Wyve can see that nobody else has it or what is in it. A program that reads what it made gains less.
-- LLVM is faster for `wordfreq`. It has vectors, and this does not.
+- LLVM is faster for `wordfreq`. Neither file has vectors. Why it is faster was not looked into.
 - Wyve's programs stop where a whole number overflows. Almide's go on with a wrong number.
 - `btrees` has `nil` where Almide's program has an empty leaf.
+
+### Ordinary programs
+
+The 198 programs of Wyve's `tests` that run, against the same LLVM IR through LLVM with `-Oz`, on 2027-01-02. They are made to test something and not to be fast or small.
+
+- Size: 0.43 of LLVM's in the median. 197 are smaller, and one is 6% larger.
+- Cycles of the 38 that run long enough to tell: 0.89 in the median, from 0.21 to 1.36. Four of the seven slowest use dictionaries or sets with numbers as keys.
 
 ## Tested
 
