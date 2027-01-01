@@ -26,6 +26,10 @@
 /// Parameters that nobody reads are not given either
 - (void)dropParams;
 - (BOOL)isSmall:(Function *)f;
+/// Notes at each call whether it only reads
+- (void)mark:(Function *)f;
+/// Does it only read, and does it come back?
+- (void)judge:(Function *)f;
 /// Blocks that only stop the program become one. Else the engine puts what they call into each place, among the code that is used.
 - (void)joinStops:(Function *)f;
 + (void)read:(Value *)v into:(MutableDictionary<String *, BOOL> *)isRead;
@@ -79,8 +83,22 @@
         Function *f = self.order[n - 1]; [f.spans removeAllObjects];
         // nothing is said of one that calls itself, or is called by what comes only now
         if (n < self.order.count && !isLate[f.name]) { for (UInteger k = 0; k < f.params.count; k++) { UInteger at = calls.at[[String stringWithFormat:@"%@#%zu", f.name, k]]; Span s = {NO, NO, 0, 0}; if (at > 0) { s = calls.spans[at - 1]; } [f.spans addObject:s]; } }
-        [Tidy run:f noting:calls];
+        [self mark:f]; [Tidy run:f noting:calls];
     }
+}
+- (void)mark:(Function *)f { for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"]) { Function *g = [self.module function:i.how]; i.isReading = NO; if (g) { i.isReading = g.isReading; } } } } }
+- (void)judge:(Function *)f
+{
+    BOOL isReading = YES; BOOL isEnd = YES; MutableDictionary<String *, BOOL> *isOwn = [MutableDictionary dictionary];
+    for (Block *b in f.blocks) {
+        for (Instruction *i in b.body) {
+            if ([i.op isEqualToString:@"alloca"]) { isOwn[i.name] = YES; } else if ([i.op isEqualToString:@"getelementptr"] && i.values[0].form == LocalValue) { if (isOwn[i.values[0].name]) { isOwn[i.name] = YES; } }
+            else if ([i.op isEqualToString:@"ret"]) { isEnd = NO; } else if ([i.op isEqualToString:@"atomicrmw"] || [i.op isEqualToString:@"fence"]) { isReading = NO; }
+            else if ([i.op isEqualToString:@"store"]) { BOOL isIt = i.values[1].form == LocalValue; if (isIt) { isIt = isOwn[i.values[1].name]; } if (!isIt) { isReading = NO; } }
+            else if ([i.op isEqualToString:@"call"] && ![Tidy isPure:i]) { Function *g = [self.module function:i.how]; BOOL isIt = [i.how hasPrefix:@"llvm.assume"] || [i.how hasPrefix:@"llvm.trap"]; if (g && !isIt) { isIt = g.isReading || g.isEnd; } if (!isIt) { isReading = NO; } }
+        }
+    }
+    f.isReading = isReading; f.isEnd = isEnd;
 }
 /// What only moves a variable to or from the stack is free
 - (BOOL)isSmall:(Function *)f
@@ -118,7 +136,7 @@
     }
     // a block that was cut in two is left from its second part
     for (Block *b in out) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { for (UInteger k = 0; k < i.labels.count; k++) { UInteger e = endOf[i.labels[k]]; if (e > 0) { i.labels[k] = ends[e - 1]; } } } } }
-    f.blocks = out; [self joinStops:f]; [Tidy run:f]; self.state[f.name] = 2; [self.order addObject:f];
+    f.blocks = out; [self joinStops:f]; [self mark:f]; [Tidy run:f]; [self judge:f]; self.state[f.name] = 2; [self.order addObject:f];
 }
 - (void)joinStops:(Function *)f
 {

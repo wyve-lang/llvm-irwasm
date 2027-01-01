@@ -122,6 +122,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 + (UInt64)mask:(Kind)k;
 + (Int64)signed:(UInt64)n kind:(Kind)k;
 + (BOOL)isPure:(Instruction *)i;
++ (BOOL)isSum:(String *)how;
 /// Does it store in one of these variables?
 + (BOOL)isLate:(Instruction *)i in:(Dictionary<String *, BOOL> *)variables;
 @end
@@ -146,10 +147,16 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     UInt64 m = [Tidy mask:k]; UInt64 x = n & m; if (x <= m / 2) { return (Int64)x; }
     return -(Int64)(m - x) - 1;
 }
+/// One that works something out, and that is all
++ (BOOL)isSum:(String *)how
+{
+    for (String *n in @[@"bswap.", @"bitreverse.", @"umin.", @"umax.", @"smin.", @"smax.", @"abs.", @"fabs.", @"sqrt.", @"floor.", @"ceil.", @"trunc.", @"rint.", @"nearbyint.", @"copysign.", @"minnum.", @"maxnum.", @"minimum.", @"maximum.", @"fshl.", @"fshr."]) { if ([how hasPrefix:[@"llvm." stringByAppendingString:n]]) { return YES; } }
+    return NO;
+}
 + (BOOL)isPure:(Instruction *)i
 {
     if ([@[@"store", @"atomicrmw", @"alloca", @"fence"] containsObject:i.op] || [i ends]) { return NO; }
-    if ([i.op isEqualToString:@"call"]) { return [i.how hasPrefix:@"llvm."] && ([i.how containsString:@".with.overflow."] || [i.how hasPrefix:@"llvm.ct"] || [i.how hasPrefix:@"llvm.threadlocal"]); }
+    if ([i.op isEqualToString:@"call"]) { return [i.how hasPrefix:@"llvm."] && ([i.how containsString:@".with.overflow."] || [i.how hasPrefix:@"llvm.ct"] || [i.how hasPrefix:@"llvm.threadlocal"] || [Tidy isSum:i.how]); }
     return YES;
 }
 + (String *)spell:(Value *)v
@@ -713,16 +720,19 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 /// Two with the same key give the same, or `@""`. Loads do not: something may have been written since.
 - (String *)key:(Instruction *)i
 {
-    if (![Tidy isPure:i] || [@[@"load", @"phi"] containsObject:i.op]) { return @""; }
+    BOOL reads = [i.op isEqualToString:@"call"] && i.isReading;
+    if ((!reads && ![Tidy isPure:i]) || [@[@"load", @"phi"] containsObject:i.op]) { return @""; }
     if ([i.op isEqualToString:@"getelementptr"] && i.values.count > 2) { return @""; }
     if ([self kind:i] == StructKind && ![i.op isEqualToString:@"call"]) { return @""; }
     MutableString *s = [MutableString stringWithFormat:@"%@ %@ %d %zu %zu", i.op, i.how, (int)i.type.kind, [i.type size], i.place]; for (Value *v in i.values) { [s appendFormat:@" %d ", (int)v.type.kind]; [s appendString:[Tidy spell:v]]; }
+    if (reads) { [s appendFormat:@" at %zu", self.written]; }
     return s;
 }
 - (Kind)kind:(Instruction *)i { return [i.op isEqualToString:@"getelementptr"] || [i.op isEqualToString:@"alloca"] ? PointerKind : i.type.kind; }
 - (BOOL)isWriting:(Instruction *)i
 {
     if ([@[@"store", @"atomicrmw", @"fence"] containsObject:i.op]) { return YES; }
+    if (i.isReading) { return NO; }
     return [i.op isEqualToString:@"call"] && !([i.how hasPrefix:@"llvm."] && ![i.how hasPrefix:@"llvm.mem"] && ![i.how hasPrefix:@"llvm.wasm."]);
 }
 - (String *)place:(Value *)v of:(Type *)t { return [String stringWithFormat:@"at %@ %d %zu", [Tidy spell:v], (int)t.kind, self.written]; }

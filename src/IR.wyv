@@ -110,6 +110,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property Int64 high;
 - (Span)span;
 - (void)note:(Span)s;
+/// Of a call: who is called writes nothing
+@property BOOL isReading;
 /// Of a `getelementptr`: does it say that it stays inside of something?
 @property BOOL isWithin;
 + (Instruction *)op:(String *)op line:(UInteger)line;
@@ -151,6 +153,10 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property BOOL isApart;
 /// It is called rarely
 @property BOOL isCold;
+/// It writes nothing that outlives it: the same call gives the same again as long as nobody else writes
+@property BOOL isReading;
+/// It never comes back
+@property BOOL isEnd;
 /// What in its body is not supported. That matters only if the program calls it.
 @property (copy) String *why;
 + (Function *)named:(String *)name;
