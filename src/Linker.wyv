@@ -5,6 +5,7 @@
 #import "Bytes.wyv"
 #import "Flow.wyv"
 #import "Body.wyv"
+#import "Inliner.wyv"
 
 @interface Linker : Object
 @property (strong) Module *module;
@@ -67,6 +68,7 @@
 - (Bytes *)linked
 {
     Module *m = self.module; Bytes *file = [[Bytes alloc] init]; [self start]; if (m.why.length > 0) { return file; }
+    [Inliner run:m from:[m function:@"_start"]];
     self.isFound[@"_start"] = YES; [self.own addObject:[m function:@"_start"]]; UInteger n = 0;
     while (n < self.own.count && m.why.length == 0) {
         Function *f = self.own[n]; n += 1;

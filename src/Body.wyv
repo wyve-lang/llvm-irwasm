@@ -376,7 +376,7 @@
         [self push:a]; [self push:b]; [self.out byte:adds ? add : add + 1]; [self set:r];
         if (!isSigned) { if (adds) { [self get:r]; [self push:a]; } else { [self push:a]; [self push:b]; } [self.out byte:below + 1]; }
         else if (isKnown) { [self get:r]; [self push:a]; [self.out byte:adds != isMinus ? below : below + 2]; }
-        else if (adds) { [self push:a]; [self get:r]; [self.out byte:xor]; [self push:b]; [self get:r]; [self.out byte:xor]; [self.out byte:and]; [self zero:k]; [self.out byte:below]; }
+        else if (adds) { [self push:b]; [self zero:k]; [self.out byte:below]; [self get:r]; [self push:a]; [self.out byte:below]; [self.out byte:0x73]; }
         else { [self push:a]; [self push:b]; [self.out byte:xor]; [self push:a]; [self get:r]; [self.out byte:xor]; [self.out byte:and]; [self zero:k]; [self.out byte:below]; }
         [self set:r + 1]; return;
     }
