@@ -86,6 +86,8 @@
 - (Value *)knownNumber:(Instruction *)i;
 /// Of a `getelementptr` all of whose steps are known: the same address, further on
 - (Value *)further:(Instruction *)i;
+- (BOOL)hasOnlyFields:(Instruction *)i;
+- (UInt64)fieldOf:(Instruction *)i;
 - (Value *)checked:(Instruction *)i;
 /// `sum`, and that it did not overflow
 + (Value *)pair:(Value *)sum;
@@ -443,6 +445,17 @@
     Value *both = [Value of:StructValue type:[Type plain:StructKind]]; [both.type.parts addObject:sum.type]; [both.type.parts addObject:[Type plain:BitKind]]; [both.parts addObject:sum]; [both.parts addObject:[Value number:0 kind:BitKind]];
     return both;
 }
+- (BOOL)hasOnlyFields:(Instruction *)i { for (UInteger k = 2; k < i.values.count; k++) { if (i.values[k].form != NumberValue) { return NO; } } return YES; }
+/// How far the field is from where the element begins
+- (UInt64)fieldOf:(Instruction *)i
+{
+    UInt64 by = 0; Type *t = i.type;
+    for (UInteger k = 2; k < i.values.count; k++) {
+        UInt64 n = i.values[k].number; if (t.kind == StructKind) { by += [t start:(UInteger)n]; Type *next = t.parts[(UInteger)n]; t = next; continue; }
+        Type *next = t.parts[0]; t = next; by = (by + (n & 4294967295) * [t size]) & 4294967295;
+    }
+    return by & 4294967295;
+}
 - (Value *)further:(Instruction *)i
 {
     UInt64 by = 0; Type *t = i.type;
@@ -523,6 +536,10 @@
     if ([op isEqualToString:@"zext"] || [op isEqualToString:@"trunc"]) { Value *v = i.values[0]; return v.form == NumberValue ? [Value number:v.number & [Tidy mask:i.type.kind] kind:i.type.kind] : nil; }
     if ([op isEqualToString:@"icmp"]) {
         Value *same = [self held:[String stringWithFormat:@"%@ %@ %@", i.how, [Tidy spell:i.values[0]], [Tidy spell:i.values[1]]]]; if (same) { return same; }
+        // `b - a` is not 0 if `a` is less than `b`
+        if ([i.values[1] isNumber:1] && ([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"])) {
+            Instruction *d = [self maker:i.values[0]]; if (d) { if ([d.op isEqualToString:@"sub"]) { Value *less = [self held:[String stringWithFormat:@"ult %@ %@", [Tidy spell:d.values[1]], [Tidy spell:d.values[0]]]]; if (less) { if ([less isNumber:1]) { return [Value number:[i.how isEqualToString:@"uge"] ? 1 : 0 kind:BitKind]; } } } }
+        }
         int r = [self compare:i.how of:i.values[0] and:i.values[1]]; if (r >= 0) { return [Value number:r == 1 ? 1 : 0 kind:BitKind]; }
     }
     return [self knownNumber:i];
@@ -610,8 +627,12 @@
             if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { Value *same = [self held:[self place:i.values[0] of:i.type]]; if (same) { [self.values addObject:same]; self.valueOf[i.name] = self.values.count; continue; } }
             [self ease:i]; String *name = i.name; Value *v = [i.op isEqualToString:@"getelementptr"] ? [self further:i] : [self known:i];
             if (v) { [self.values addObject:v]; self.valueOf[name] = self.values.count; if (![i.name isEqualToString:name]) { [body addObject:i]; } continue; }
+            // where an element begins is worked out once for all of its fields
+            UInt64 on = 0; BOOL isField = [i.op isEqualToString:@"getelementptr"] && i.values.count > 2; if (isField) { isField = [self hasOnlyFields:i]; }
+            if (isField) { on = [self fieldOf:i]; while (i.values.count > 2) { [i.values removeLastObject]; } i.name = [name stringByAppendingString:@"~b"]; }
             String *key = [self key:i];
-            if (key.length > 0) { Value *same = [self held:key]; if (same) { [self.values addObject:same]; self.valueOf[i.name] = self.values.count; continue; } [self hold:key as:[Value local:i.name type:[self kind:i] == PointerKind ? [Type plain:PointerKind] : i.type]]; }
+            if (key.length > 0) { Value *same = [self held:key]; if (same) { [self.values addObject:[same plus:on]]; self.valueOf[name] = self.values.count; continue; } [self hold:key as:[Value local:i.name type:[self kind:i] == PointerKind ? [Type plain:PointerKind] : i.type]]; }
+            if (isField) { [self.values addObject:[[Value local:i.name type:[Type plain:PointerKind]] plus:on]]; self.valueOf[name] = self.values.count; }
             [self.made addObject:i]; self.madeAt[i.name] = self.made.count;
         }
         if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
