@@ -47,6 +47,8 @@
 /// What only moves a variable to or from the stack is free
 - (BOOL)isSmall:(Function *)f
 {
+    // a loop is only translated well once the function that it is in was called again: in `main` it never would be
+    Flow *w = [Flow of:f]; for (UInteger k = 0; k < w.isLoop.count; k++) { if (w.isLoop[k]) { return NO; } }
     if (f.isInlined) { return YES; }
     if (f.isApart) { return NO; }
     MutableDictionary<String *, BOOL> *isRoom = [MutableDictionary dictionary]; UInteger n = 0; BOOL calls = NO;
