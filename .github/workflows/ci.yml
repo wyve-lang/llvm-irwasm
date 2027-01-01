@@ -23,7 +23,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/wyve" && cd "$RUNNER_TEMP/wyve"
           gh release download v0.8.1 -R wyve-lang/wyve -p wyvec-linux-x86_64.tar.xz -p SHA256SUMS
-          hew grep 'wyvec-linux-x86_64.tar.xz' SHA256SUMS | sha256sum -c
+          sha256sum --ignore-missing -c SHA256SUMS
           tar xJf wyvec-linux-x86_64.tar.xz
           echo "WYVEC=$(find "$PWD" -name wyvec -type f | head -1)" >> "$GITHUB_ENV"
       - run: clang --version && "$WYVEC" --version && wasmtime --version
