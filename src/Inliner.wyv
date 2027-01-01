@@ -94,7 +94,7 @@
         [self mark:f]; [Tidy run:f noting:calls];
     }
 }
-- (void)mark:(Function *)f { for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"]) { Function *g = [self.module function:i.how]; i.isReading = NO; if (g) { i.isReading = g.isReading; } } } } }
+- (void)mark:(Function *)f { for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"]) { Function *g = [self.module function:i.how]; i.isReading = NO; if (g) { if (g.results.count == 1) { [i note:g.results[0]]; } i.isReading = g.isReading; } } } } }
 - (void)judge:(Function *)f
 {
     BOOL isReading = YES; BOOL isEnd = YES; MutableDictionary<String *, BOOL> *isOwn = [MutableDictionary dictionary];

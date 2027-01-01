@@ -144,6 +144,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property (strong) MutableArray<Value *> *params;
 /// What each of them can be, if all who call it are known
 @property (strong) MutableArray<Span> *spans;
+/// What it gives back can be this. Empty if that was not looked at yet
+@property (strong) MutableArray<Span> *results;
 /// None if it is only declared
 @property (strong) MutableArray<Block *> *blocks;
 /// Of one that the system has: from which module, and by what name
@@ -164,7 +166,7 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @implementation Function
 + (Function *)named:(String *)name
 {
-    Function *f = [[Function alloc] init]; f.name = name; f.gives = [Type plain:NoKind]; f.params = [MutableArray array]; f.spans = [MutableArray array]; f.blocks = [MutableArray array]; f.module = @""; f.symbol = @""; f.why = @"";
+    Function *f = [[Function alloc] init]; f.name = name; f.gives = [Type plain:NoKind]; f.params = [MutableArray array]; f.spans = [MutableArray array]; f.results = [MutableArray array]; f.blocks = [MutableArray array]; f.module = @""; f.symbol = @""; f.why = @"";
     return f;
 }
 @end

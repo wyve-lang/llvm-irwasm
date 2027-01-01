@@ -49,6 +49,8 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 @property (strong) MutableDictionary<String *, UInteger> *notLess;
 /// For each call: what is given. Told to who asks for it
 @property (strong) MutableArray<Span> *given;
+/// What is given back, one or none: all that it can be
+@property (strong) MutableArray<Span> *results;
 @property (strong) MutableArray<Instruction *> *callers;
 @property (strong) MutableDictionary<String *, UInteger> *madeAt;
 /// What holds below the block that is looked at, by a key: its place in `values`, and 1. `undone` says how to go back.
@@ -142,10 +144,10 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     // the second time, what depended on a way that is gone
     for (int n = 0; n < 5; n++) {
         Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.ways = [MutableArray array]; t.from = [MutableArray array]; t.wayAt = [MutableDictionary dictionary]; t.notLess = [MutableDictionary dictionary]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
-        t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
+        t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.results = [MutableArray array]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
-        [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } for (int c = 0; c < 64; c++) { if (![t sink]) { break; } more = YES; } if ([t merge]) { more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
+        [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } for (int c = 0; c < 64; c++) { if (![t sink]) { break; } more = YES; } if ([t merge]) { more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { f.results = t.results; return; }
         if (n == 4 && calls) { [t tell:calls]; }
     }
 }
@@ -194,7 +196,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 - (void)mark:(Instruction *)i { for (UInteger n = 0; n < i.values.count; n++) { Span s = [self span:i.values[n] depth:5]; [self.given addObject:s]; } [self.callers addObject:i]; }
 - (void)tell:(Calls *)calls
 {
-    UInteger at = 0;
+    UInteger at = 0; self.function.results = self.results;
     for (Instruction *i in self.callers) { calls.count[i.how] += 1; for (UInteger n = 0; n < i.values.count; n++) { [calls note:self.given[at] for:[String stringWithFormat:@"%@#%zu", i.how, n]]; at += 1; } }
 }
 + (BOOL)isLate:(Instruction *)i in:(Dictionary<String *, BOOL> *)variables { if (![i.op isEqualToString:@"store"]) { return NO; } return i.values[1].form == LocalValue && variables[i.values[1].name]; }
@@ -339,6 +341,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     if ([op isEqualToString:@"sext"]) { return [self span:i.values[0] depth:depth]; }
     if ([op isEqualToString:@"select"]) { Span a = [self span:i.values[1] depth:depth]; Span b = [self span:i.values[2] depth:depth]; Span s = none; s.hasLow = a.hasLow && b.hasLow; s.hasHigh = a.hasHigh && b.hasHigh; s.low = MIN(a.low, b.low); s.high = MAX(a.high, b.high); return s; }
     if ([op isEqualToString:@"call"]) {
+        if (![i.how hasPrefix:@"llvm."]) { return [i span]; }
         if ([i.how hasPrefix:@"llvm.ct"]) { return [Tidy from:0 to:64]; }
         if ([i.how hasPrefix:@"llvm.umin."] || [i.how hasPrefix:@"llvm.smin."]) {
             Span a = [self span:i.values[0] depth:depth]; Span b = [self span:i.values[1] depth:depth]; BOOL isU = [i.how hasPrefix:@"llvm.u"];
@@ -870,6 +873,10 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         if ([i.op isEqualToString:@"store"] && i.values[1].form == LocalValue) { if (self.isSlot[i.values[1].name]) { [self hold:[@"in " stringByAppendingString:i.values[1].name] as:i.values[0]]; continue; } }
         if ([i.op isEqualToString:@"call"] && [i.how hasPrefix:@"llvm.assume"]) { continue; }
         if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { [self mark:i]; }
+        if ([i.op isEqualToString:@"ret"] && i.values.count == 1) {
+            Span a = [self span:i.values[0] depth:5]; if (self.results.count == 0) { [self.results addObject:a]; }
+            else { Span had = self.results[0]; a.hasLow = a.hasLow && had.hasLow; a.hasHigh = a.hasHigh && had.hasHigh; a.low = MIN(a.low, had.low); a.high = MAX(a.high, had.high); self.results[0] = a; }
+        }
         if ([i.op isEqualToString:@"br"] && i.labels.count == 2) { if (i.values[0].form == NumberValue) { String *to = i.labels[i.values[0].number == 1 ? 0 : 1]; [i.values removeAllObjects]; [i.labels removeAllObjects]; [i.labels addObject:to]; } }
         if (i.name.length > 0) {
             if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { Value *same = [self held:[self place:i.values[0] of:i.type]]; if (same) { [self.values addObject:same]; self.valueOf[i.name] = self.values.count; continue; } }
