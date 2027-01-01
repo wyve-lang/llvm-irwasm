@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+    branches: [develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: The released wyvec
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/wyve" && cd "$RUNNER_TEMP/wyve"
+          gh release download v0.8.1 -R wyve-lang/wyve -p wyvec-linux-x86_64.tar.xz -p SHA256SUMS
+          hew grep 'wyvec-linux-x86_64.tar.xz' SHA256SUMS | sha256sum -c
+          tar xJf wyvec-linux-x86_64.tar.xz
+          echo "WYVEC=$(find "$PWD" -name wyvec -type f | head -1)" >> "$GITHUB_ENV"
+      - run: clang --version && "$WYVEC" --version && wasmtime --version
+      - run: tests/run.sh

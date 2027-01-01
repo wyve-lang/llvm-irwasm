@@ -1,0 +1,27 @@
+@interface Records
++ (JSON *)record:(Integer)i;
+@end
+@implementation Records
++ (JSON *)record:(Integer)i
+{
+    JSON *tags = [JSON array]; [tags addValue:[JSON valueWithString:[String stringWithFormat:@"t%zd", i % 7]]]; [tags addValue:[JSON valueWithString:[String stringWithFormat:@"t%zd", i % 11]]];
+    JSON *meta = [JSON object]; [meta setInteger:i * 37 % 1000 forKey:@"score"]; [meta setBool:i % 2 == 0 forKey:@"active"];
+    JSON *r = [JSON object]; [r setInteger:i forKey:@"id"]; [r setString:[String stringWithFormat:@"user_%zd", i] forKey:@"name"]; [r setValue:tags forKey:@"tags"]; [r setValue:meta forKey:@"meta"];
+    return r;
+}
+@end
+
+int main(void)
+{
+    Array<String *> *given = ProcessInfo.arguments; Integer n = given.count > 1 ? given[1].integerValue : 50000;
+    JSON *doc = [JSON array]; for (Integer i = 0; i < n; i++) { [doc addValue:[Records record:i]]; }
+    String *text = [doc JSONString]; Result<JSON *> *back = [JSON JSONWithString:text];
+    if (!back.ok) { return 1; }
+    Integer sum = 0;
+    for (UInteger i = 0; i < back.value.count; i++) {
+        Result<JSON *> *r = [back.value valueAtIndex:i];
+        if (r.ok) { Result<JSON *> *meta = [r.value valueForKey:@"meta"]; if (meta.ok) { sum += [[meta.value integerForKey:@"score"] valueOr:0]; } }
+    }
+    Log(@"%zd %zu", sum, text.length);
+    return 0;
+}

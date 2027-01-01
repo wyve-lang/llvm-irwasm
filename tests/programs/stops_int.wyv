@@ -1,0 +1,7 @@
+int main(void)
+{
+    Integer n = ProcessInfo.arguments[1].integerValue;
+    int a = 2147483640; for (Integer i = 0; i < n; i++) { a += 1; }
+    Log(@"%d", a);
+    return 0;
+}

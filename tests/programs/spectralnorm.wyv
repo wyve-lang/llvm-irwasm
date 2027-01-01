@@ -1,0 +1,36 @@
+@interface Norm
++ (double)at:(Int64)i and:(Int64)j;
++ (void)times:(Array<double> *)v into:(MutableArray<double> *)out;
++ (void)turned:(Array<double> *)v into:(MutableArray<double> *)out;
+@end
+@implementation Norm
++ (double)at:(Int64)i and:(Int64)j { Int64 ij = i + j; return 1.0 / (double)(ij * (ij + 1) / 2 + i + 1); }
++ (void)times:(Array<double> *)v into:(MutableArray<double> *)out
+{
+    for (UInteger i = 0; i < out.count; i++) {
+        double sum = 0;
+        for (UInteger j = 0; j < v.count; j++) { sum += [Norm at:(Int64)i and:(Int64)j] * v[j]; }
+        out[i] = sum;
+    }
+}
++ (void)turned:(Array<double> *)v into:(MutableArray<double> *)out
+{
+    for (UInteger i = 0; i < out.count; i++) {
+        double sum = 0;
+        for (UInteger j = 0; j < v.count; j++) { sum += [Norm at:(Int64)j and:(Int64)i] * v[j]; }
+        out[i] = sum;
+    }
+}
+@end
+
+int main(void)
+{
+    Array<String *> *given = ProcessInfo.arguments; Integer n = given.count > 1 ? given[1].integerValue : 100;
+    MutableArray<double> *u = [MutableArray array]; MutableArray<double> *v = [MutableArray array]; MutableArray<double> *t = [MutableArray array];
+    for (Integer i = 0; i < n; i++) { [u addObject:1]; [v addObject:0]; [t addObject:0]; }
+    for (int k = 0; k < 10; k++) { [Norm times:u into:t]; [Norm turned:t into:v]; [Norm times:v into:t]; [Norm turned:t into:u]; }
+    double vbv = 0, vv = 0;
+    for (UInteger i = 0; i < u.count; i++) { vbv += u[i] * v[i]; vv += v[i] * v[i]; }
+    Log(@"%.9f", sqrt(vbv / vv));
+    return 0;
+}

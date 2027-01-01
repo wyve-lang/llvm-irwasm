@@ -1,0 +1,7 @@
+int main(void)
+{
+    Integer n = ProcessInfo.arguments[1].integerValue;
+    UInteger a = 10; for (Integer i = 0; i < n; i++) { a -= 1; }
+    Log(@"%zu", a);
+    return 0;
+}

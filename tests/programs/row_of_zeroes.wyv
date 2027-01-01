@@ -1,0 +1,14 @@
+// All of a row is 0 at first, not only its first bytes
+int main(void)
+{
+    Integer sum = 0;
+    for (int round = 0; round < 3; round++) {
+        Int64 many[256]; for (UInteger i = 0; i < 256; i++) { many[i] = 0; }
+        for (UInteger i = 0; i < 1000; i++) { many[i * 7 % 256] += (Int64)i; }
+        for (UInteger i = 0; i < 256; i++) { sum += (Integer)(many[i] % 1000) * (Integer)(i % 5); }
+    }
+    MutableArray<int> *x = [MutableArray array]; for (int i = 0; i < 3000; i++) { [x addObject:(i * 7919) % 3001 - 1500]; }
+    [x sort]; for (UInteger i = 1; i < x.count; i++) { if (x[i - 1] > x[i]) { Log(@"not in order at %zu", i); } }
+    Log(@"%zd %d %d", sum, x[0], x[x.count - 1]);
+    return 0;
+}

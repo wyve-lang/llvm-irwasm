@@ -1,0 +1,6 @@
+int main(void)
+{
+    Integer n = ProcessInfo.arguments[1].integerValue;
+    String *s = @"hello, all"; Log(@"%@", [s substringWithRange:MakeRange(4, (UInteger)n)]);
+    return 0;
+}

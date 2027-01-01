@@ -1,0 +1,11 @@
+int main(void)
+{
+    Array<String *> *given = ProcessInfo.arguments; Integer n = given.count > 1 ? given[1].integerValue : 1000000;
+    MutableArray<String *> *parts = [MutableArray array];
+    for (Integer i = 0; i < n; i++) { [parts addObject:[String stringWithFormat:@"%zd", i]]; }
+    String *joined = [parts componentsJoinedByString:@","];
+    Array<String *> *back = [joined componentsSeparatedByString:@","];
+    UInteger total = 0; for (String *s in back) { total += s.length; }
+    Log(@"n: %zd chars: %zu sum: %zu", n, joined.length, total);
+    return 0;
+}

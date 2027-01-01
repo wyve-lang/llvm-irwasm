@@ -1,0 +1,24 @@
+@interface Tree : Object
+@property (strong) Tree *left;
+@property (strong) Tree *right;
++ (Tree *)make:(int)depth;
++ (Int64)check:(Tree *)t;
+@end
+@implementation Tree
+// a leaf is `nil`, as Almide's `Leaf` has no memory of its own
++ (Tree *)make:(int)depth
+{
+    if (depth == 0) { return nil; }
+    Tree *t = [[Tree alloc] init]; t.left = [Tree make:depth - 1]; t.right = [Tree make:depth - 1];
+    return t;
+}
++ (Int64)check:(Tree *)t { return t == nil ? 1 : [Tree check:t.left] + [Tree check:t.right] + 1; }
+@end
+
+int main(void)
+{
+    Int64 total = 0;
+    for (int i = 0; i < 24; i++) { @autoreleasepool { total += [Tree check:[Tree make:19]]; } }
+    Log(@"%lld", total);
+    return 0;
+}

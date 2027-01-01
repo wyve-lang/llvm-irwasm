@@ -1,0 +1,16 @@
+@interface Fib
++ (Int64)of:(Int64)n;
+@end
+@implementation Fib
++ (Int64)of:(Int64)n { return n < 2 ? n : [Fib of:n - 1] + [Fib of:n - 2]; }
+@end
+
+int main(void)
+{
+    Array<String *> *given = ProcessInfo.arguments; String *arg = given.count > 1 ? given[1] : @"20:10";
+    Array<String *> *parts = [arg componentsSeparatedByString:@":"]; Int64 n = parts[0].integerValue; Int64 reps = parts[1].integerValue;
+    Int64 total = 0;
+    for (Int64 i = 0; i < reps; i++) { total += [Fib of:n + i % 3]; }
+    Log(@"fib n=%lld reps=%lld sum=%lld", n, reps, total);
+    return 0;
+}
