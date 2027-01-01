@@ -686,6 +686,8 @@
             if (isField) { [self.values addObject:[[Value local:i.name type:[Type plain:PointerKind]] plus:on]]; self.valueOf[name] = self.values.count; }
             [self.made addObject:i]; self.madeAt[i.name] = self.made.count;
         }
+        // what is there already does not have to be stored again
+        if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind && i.values[0].form != StructValue) { Value *there = [self held:[self place:i.values[1] of:i.type]]; if (there) { if ([[Tidy spell:there] isEqualToString:[Tidy spell:i.values[0]]]) { continue; } } }
         if ([i.op isEqualToString:@"store"]) { [self stored:i]; } else if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
         if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { [self keepPlace:i.values[0] of:i.type as:[Value local:i.name type:i.type]]; }
         if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind) { [self keepPlace:i.values[1] of:i.type as:i.values[0]]; }
