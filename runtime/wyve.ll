@@ -137,3 +137,122 @@ define i64 @Wyve$Bytes_find_in_count_(i8 %c, ptr %a, i64 %n) {
   %r = call i64 @Wyve$Bytes_findBoth_in_and_in_count_(i8 %c, ptr %a, i8 %c, ptr %a, i64 %n)
   ret i64 %r
 }
+
+; One digit after the other, from the last on, as Almide does it. Wyve's own takes two at a time from a table of 200 bytes. It gives the place of the first.
+declare void @llvm.trap()
+define i64 @Wyve$Output_spell_size_digits_minus_(ptr %text, i64 %size, i64 %value, i1 zeroext %minus) {
+  %last = trunc i64 %size to i32
+  br label %next
+next:
+  %at = phi i32 [ %last, %0 ], [ %to, %put ]
+  %rest = phi i64 [ %value, %0 ], [ %less, %put ]
+  %full = icmp eq i32 %at, 0
+  br i1 %full, label %trap, label %put
+put:
+  %to = sub i32 %at, 1
+  %p = getelementptr i8, ptr %text, i32 %to
+  %less = udiv i64 %rest, 10
+  %ten = mul i64 %less, 10
+  %digit = sub i64 %rest, %ten
+  %d = trunc i64 %digit to i8
+  %c = or i8 %d, 48
+  store i8 %c, ptr %p
+  %more = icmp ne i64 %less, 0
+  br i1 %more, label %next, label %sign
+sign:
+  br i1 %minus, label %one, label %plain
+one:
+  %none = icmp eq i32 %to, 0
+  br i1 %none, label %trap, label %dash
+dash:
+  %b = sub i32 %to, 1
+  %q = getelementptr i8, ptr %text, i32 %b
+  store i8 45, ptr %q
+  %rb = zext i32 %b to i64
+  ret i64 %rb
+plain:
+  %r = zext i32 %to to i64
+  ret i64 %r
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+
+; The engine has a way to copy, also for a few bytes
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+define void @wyve_out_copy(ptr %to, ptr %from, i64 %n) alwaysinline {
+  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %n, i1 false)
+  ret void
+}
+
+; A whole number at the start of a text: blanks, a sign, and digits up to the first that is none. One that does not fit is the largest or the smallest.
+define i64 @WYVString_1added__longLongValue(ptr %text, i64 %length) {
+  %n = trunc i64 %length to i32
+  br label %blank
+blank:
+  %i = phi i32 [ 0, %0 ], [ %i.next, %skip ]
+  %more = icmp ult i32 %i, %n
+  br i1 %more, label %look, label %zero
+look:
+  %p = getelementptr i8, ptr %text, i32 %i
+  %b = load i8, ptr %p
+  %c = zext i8 %b to i32
+  %space = icmp eq i32 %c, 32
+  %tab = sub i32 %c, 9
+  %control = icmp ult i32 %tab, 5
+  %is = or i1 %space, %control
+  br i1 %is, label %skip, label %sign
+skip:
+  %i.next = add i32 %i, 1
+  br label %blank
+sign:
+  %minus = icmp eq i32 %c, 45
+  %plus = icmp eq i32 %c, 43
+  %signed = or i1 %minus, %plus
+  %one = zext i1 %signed to i32
+  %from = add i32 %i, %one
+  br label %digit
+digit:
+  ; below 0 all the way: there is one more number on that side
+  %k = phi i32 [ %from, %sign ], [ %k.next, %on ]
+  %sum = phi i64 [ 0, %sign ], [ %with, %on ]
+  %left = icmp ult i32 %k, %n
+  br i1 %left, label %read, label %end
+read:
+  %q = getelementptr i8, ptr %text, i32 %k
+  %x = load i8, ptr %q
+  %y = zext i8 %x to i32
+  %d = sub i32 %y, 48
+  %ok = icmp ult i32 %d, 10
+  br i1 %ok, label %take, label %end
+take:
+  %m = call {i64, i1} @llvm.smul.with.overflow.i64(i64 %sum, i64 10)
+  %over = extractvalue {i64, i1} %m, 1
+  br i1 %over, label %far, label %fine
+fine:
+  %ten = extractvalue {i64, i1} %m, 0
+  %e = zext i32 %d to i64
+  %s = call {i64, i1} @llvm.ssub.with.overflow.i64(i64 %ten, i64 %e)
+  %under = extractvalue {i64, i1} %s, 1
+  br i1 %under, label %far, label %on
+on:
+  %with = extractvalue {i64, i1} %s, 0
+  %k.next = add i32 %k, 1
+  br label %digit
+end:
+  br i1 %minus, label %give, label %turn
+give:
+  ret i64 %sum
+turn:
+  %least = icmp eq i64 %sum, -9223372036854775808
+  br i1 %least, label %far, label %opposite
+opposite:
+  %o = sub i64 0, %sum
+  ret i64 %o
+far:
+  %f = select i1 %minus, i64 -9223372036854775808, i64 9223372036854775807
+  ret i64 %f
+zero:
+  ret i64 0
+}
+declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
