@@ -10,7 +10,8 @@
 @property (strong) MutableArray<BOOL> *isGone;
 /// Of each `block`, `loop` and `if`, the place of its `end`; of an `else`, too
 @property (strong) MutableArray<UInteger> *endOf;
-+ (Bytes *)of:(Bytes *)code;
+/// `isPlain`: does the function give nothing? Then its end is as good as a `return`.
++ (Bytes *)of:(Bytes *)code plain:(BOOL)isPlain;
 /// Only taken apart
 + (Polish *)split:(Bytes *)code;
 /// What is left of it
@@ -65,7 +66,7 @@
     for (UInteger k = 0; k < self.starts.count; k++) { if (!self.isGone[k]) { for (UInteger i = 0; i < self.lengths[k]; i++) { [out.all addObject:self.code[self.starts[k] + i]]; } } }
     return out;
 }
-+ (Bytes *)of:(Bytes *)code
++ (Bytes *)of:(Bytes *)code plain:(BOOL)isPlain
 {
     Polish *p = [Polish split:code];
     UInteger count = p.starts.count; MutableArray<UInteger> *open = [MutableArray array]; UInteger last = count; UInteger before = count;
@@ -79,13 +80,14 @@
             if ([p turn:last]) { p.isGone[k] = YES; continue; }
         }
         if (op >= 2 && op <= 4) { [open addObject:k]; } else if (op == 0x05) { [open removeLastObject]; [open addObject:k]; } else if (op == 0x0b && open.count > 0) { [open removeLastObject]; }
-        if (op == 0x0c) {
+        // a `return` of nothing leads to the end of all
+        if (op == 0x0c || (op == 0x0f && isPlain)) {
             // it goes on behind `end` after `end`, and behind an `else` at the end of that: is that where the jump leads?
-            UInteger left = [p number:k] + 1; UInteger at = [p next:k]; BOOL falls = left <= open.count;
+            UInteger d = op == 0x0f ? open.count : [p number:k]; UInteger left = d + 1; UInteger at = [p next:k]; BOOL falls = left <= open.count + 1;
             while (falls && left > 0) {
                 if ([p op:at] == 0x05) { at = p.endOf[at]; }
                 if ([p op:at] != 0x0b) { falls = NO; break; }
-                UInteger what = open[open.count - ([p number:k] + 1 - left) - 1]; if ([p op:what] == 0x03 && left == 1) { falls = NO; break; }
+                if (left == 1 && d < open.count) { UInteger what = open[open.count - d - 1]; if ([p op:what] == 0x03) { falls = NO; break; } }
                 left -= 1; at = [p next:at];
             }
             if (falls) { p.isGone[k] = YES; continue; }
@@ -94,6 +96,8 @@
     }
     // an `else` with nothing behind it
     for (UInteger k = 0; k < count; k++) { if (!p.isGone[k] && [p op:k] == 0x05) { if ([p op:[p next:k]] == 0x0b) { p.isGone[k] = YES; } } }
+    // nothing comes to the end of one that has left already, and one that gives nothing may come there
+    if (isPlain && count > 1) { UInteger n = count - 1; while (n > 0 && p.isGone[n]) { n -= 1; } UInteger u = n; while (u > 0) { u -= 1; if (!p.isGone[u]) { break; } } if ([p op:n] == 0x0b && [p op:u] == 0) { UInteger v = u; while (v > 0) { v -= 1; if (!p.isGone[v]) { break; } } if ([p op:v] != 0x10) { p.isGone[u] = YES; } } }
     // the last `return`, and what stands behind it
     UInteger n = count; MutableArray<UInteger> *tail = [MutableArray array]; while (n > 0 && tail.count < 3) { n -= 1; if (!p.isGone[n]) { [tail addObject:n]; } }
     if (tail.count == 3) { if ([p op:tail[1]] == 0 && [p op:tail[2]] == 0x0f) { p.isGone[tail[1]] = YES; p.isGone[tail[2]] = YES; } }

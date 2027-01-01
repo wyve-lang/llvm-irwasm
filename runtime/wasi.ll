@@ -203,6 +203,29 @@ none:
   ret ptr null
 }
 
+; The same where nothing is ever given back: then all there is is new
+define ptr @heap_take.only(i32 %n, i1 %zeroes) {
+  %much = icmp ugt i32 %n, 1073741824
+  br i1 %much, label %none, label %fits
+fits:
+  %up = add i32 %n, 15
+  %all = and i32 %up, -16
+  %at = call ptr @heap_top()
+  %from = ptrtoint ptr %at to i32
+  %end = add i32 %from, %all
+  %over = icmp ult i32 %end, %from
+  br i1 %over, label %none, label %room
+room:
+  %got = call i1 @heap_reach(i32 %end)
+  br i1 %got, label %take, label %none
+take:
+  %after = inttoptr i32 %end to ptr
+  store ptr %after, ptr @heap_at
+  ret ptr %at
+none:
+  ret ptr null
+}
+
 ; A large piece of `size` bytes at `b` goes into the list, or, as the last of all, becomes new again.
 define void @heap_give(ptr %b, i32 %size.0) {
   %b.n = ptrtoint ptr %b to i32
