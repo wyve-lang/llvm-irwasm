@@ -225,6 +225,7 @@
         Word a = [self next];
         if ([a.text isEqualToString:@"alwaysinline"]) { f.isInlined = YES; }
         if ([a.text isEqualToString:@"noinline"]) { f.isApart = YES; }
+        if ([a.text isEqualToString:@"cold"]) { f.isCold = YES; }
         if (a.sort == 'c' && ([a.text isEqualToString:@"wasm-import-module"] || [a.text isEqualToString:@"wasm-import-name"]) && [self take:'=']) {
             if ([a.text isEqualToString:@"wasm-import-module"]) { f.module = [self next].text; } else { f.symbol = [self next].text; }
         }

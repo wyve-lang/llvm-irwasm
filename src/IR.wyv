@@ -149,6 +149,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property (copy) String *symbol;
 @property BOOL isInlined;
 @property BOOL isApart;
+/// It is called rarely
+@property BOOL isCold;
 /// What in its body is not supported. That matters only if the program calls it.
 @property (copy) String *why;
 + (Function *)named:(String *)name;

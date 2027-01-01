@@ -1,0 +1,135 @@
+// The opposite of putting functions into what calls them: where the same rarely used steps stand in many places, they become a function of their own. An array
+// that gets longer does so in a dozen steps, mostly checks, and each `addObject:` brings them along. Rarely used is what calls a function that is marked as `cold`.
+
+#import "IR.wyv"
+#import "Flow.wyv"
+
+/// Steps that lie in a row, from the one way in to the one way on; all others stop the program
+@interface Site : Object
+@property (strong) Function *function;
+@property (strong) MutableArray<Block *> *blocks;
+/// The blocks that stop, of which the function gets its own
+@property (strong) MutableArray<Block *> *stops;
+@property (strong) Block *next;
+/// What is taken along, and what is needed later
+@property (strong) MutableArray<Value *> *given;
+@property (strong) MutableArray<Value *> *made;
+/// All that is done, with names that only say what comes from where
+@property (copy) String *key;
+@end
+@implementation Site
+@end
+
+@interface Outliner : Object
+@property (strong) Module *module;
+@property (strong) MutableArray<Site *> *sites;
++ (void)run:(Module *)m in:(Array<Function *> *)all;
+- (void)look:(Function *)f;
+/// Is what stands there fit, and what is it?
+- (BOOL)read:(Site *)s;
++ (String *)type:(Type *)t;
+- (String *)spell:(Value *)v at:(Dictionary<String *, UInteger> *)own into:(Site *)s;
+- (Function *)function:(UInteger)n from:(Site *)s;
+- (void)call:(Function *)g at:(Site *)s;
+@end
+@implementation Outliner
++ (void)run:(Module *)m in:(Array<Function *> *)all
+{
+    Outliner *o = [[Outliner alloc] init]; o.module = m; o.sites = [MutableArray array]; for (Function *f in all) { [o look:f]; }
+    MutableDictionary<String *, UInteger> *count = [MutableDictionary dictionary]; for (Site *s in o.sites) { count[s.key] += 1; }
+    MutableDictionary<String *, UInteger> *functionAt = [MutableDictionary dictionary]; MutableArray<Function *> *made = [MutableArray array];
+    for (Site *s in o.sites) {
+        if (count[s.key] < 3) { continue; }
+        if (functionAt[s.key] == 0) { Function *g = [o function:made.count + 1 from:s]; [made addObject:g]; functionAt[s.key] = made.count; [m add:g]; }
+        [o call:made[functionAt[s.key] - 1] at:s];
+    }
+}
+- (void)look:(Function *)f
+{
+    Flow *w = [Flow of:f]; if (w.why.length > 0) { return; } MutableArray<BOOL> *isTaken = [MutableArray array]; for (UInteger k = 0; k < w.order.count; k++) { [isTaken addObject:NO]; }
+    for (UInteger k = 1; k < w.order.count; k++) {
+        if (isTaken[k] || w.ins[k].all.count != 1 || w.isLoop[k]) { continue; }
+        Site *s = [[Site alloc] init]; s.function = f; s.blocks = [MutableArray array]; s.stops = [MutableArray array]; s.given = [MutableArray array]; s.made = [MutableArray array]; s.key = @"";
+        UInteger at = k; BOOL isFit = YES; BOOL isCold = NO; BOOL goesOn = YES;
+        while (goesOn && isFit) {
+            Block *b = [w block:at]; [s.blocks addObject:b]; isTaken[at] = YES; Instruction *e = b.body.lastObject; if (![e.op isEqualToString:@"br"] || s.blocks.count > 12) { isFit = NO; break; }
+            for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"] || [i.op isEqualToString:@"alloca"]) { isFit = NO; } if ([i.op isEqualToString:@"call"]) { Function *g = [self.module function:i.how]; if (g) { if (g.isCold) { isCold = YES; } } } }
+            UInteger to = 0; UInteger ways = 0;
+            for (String *l in e.labels) {
+                UInteger p = [w place:l]; Block *t = [w block:p];
+                if ([t.body.lastObject.op isEqualToString:@"unreachable"] && t.body.count <= 2 && ![t.body[0].op isEqualToString:@"phi"]) { [s.stops addObject:t]; } else { to = p; ways += 1; }
+            }
+            if (ways != 1) { isFit = NO; break; }
+            if (w.ins[to].all.count == 1 && !w.isLoop[to]) { at = to; } else { goesOn = NO; s.next = [w block:to]; if (w.isLoop[to]) { isFit = NO; } }
+        }
+        if (!isFit || !isCold) { continue; }
+        if ([self read:s]) { [self.sites addObject:s]; }
+    }
+}
++ (String *)type:(Type *)t { MutableString *s = [MutableString stringWithFormat:@"%d.%zu", (int)t.kind, t.count]; for (Type *p in t.parts) { [s appendString:@"("]; [s appendString:[Outliner type:p]]; [s appendString:@")"]; } return s; }
+- (String *)spell:(Value *)v at:(Dictionary<String *, UInteger> *)own into:(Site *)s
+{
+    MutableString *t = [MutableString stringWithFormat:@" %@:%d+%llu", [Outliner type:v.type], (int)v.form, v.offset];
+    if (v.form == StructValue) { for (Value *p in v.parts) { [t appendString:[self spell:p at:own into:s]]; } return t; }
+    if (v.form == GlobalValue) { [t appendString:v.name]; return t; } if (v.form != LocalValue) { [t appendFormat:@"%llu", v.number]; return t; }
+    if (own[v.name] > 0) { [t appendFormat:@"d%zu", own[v.name]]; return t; }
+    UInteger n = 0; while (n < s.given.count && ![s.given[n].name isEqualToString:v.name]) { n += 1; }
+    if (n == s.given.count) { [s.given addObject:[Value local:v.name type:v.type]]; }
+    [t appendFormat:@"p%zu", n]; return t;
+}
+- (BOOL)read:(Site *)s
+{
+    MutableDictionary<String *, UInteger> *own = [MutableDictionary dictionary]; MutableString *t = [MutableString string]; UInteger count = 0; MutableArray<Value *> *all = [MutableArray array];
+    for (Block *b in s.blocks) {
+        for (Instruction *i in b.body) {
+            [t appendFormat:@"\n%@ %@ %@ %zu %d", i.op, i.how, [Outliner type:i.type], i.place, i.isWithin ? 1 : 0]; for (Value *v in i.values) { [t appendString:[self spell:v at:own into:s]]; }
+            for (String *l in i.labels) { [t appendString:@" ->"]; for (Block *e in s.stops) { if ([e.name isEqualToString:l]) { [t appendString:e.body.count == 2 ? e.body[0].how : @"!"]; if (e.body.count == 2) { if (e.body[0].values.count > 0 || ![e.body[0].op isEqualToString:@"call"]) { return NO; } } break; } } }
+            if (i.name.length > 0) { count += 1; own[i.name] = count; BOOL isAddress = [i.op isEqualToString:@"getelementptr"]; [all addObject:[Value local:i.name type:isAddress ? [Type plain:PointerKind] : i.type]]; }
+        }
+    }
+    for (Value *v in s.given) { if (v.type.kind == StructKind || v.type.kind == RowKind) { return NO; } }
+    // what is needed later, in the order in which it is made
+    String *last = s.blocks.lastObject.name; MutableDictionary<String *, BOOL> *isNeeded = [MutableDictionary dictionary];
+    for (Instruction *i in s.next.body) { if (![i.op isEqualToString:@"phi"]) { break; } for (UInteger n = 0; n < i.labels.count; n++) { if ([i.labels[n] isEqualToString:last]) { if (i.values[n].form == StructValue) { return NO; } if (i.values[n].form == LocalValue && own[i.values[n].name] > 0) { isNeeded[i.values[n].name] = YES; } } } }
+    for (Value *v in all) { if (isNeeded[v.name]) { [s.made addObject:v]; [t appendFormat:@" =d%zu", own[v.name]]; if (v.type.kind == StructKind || v.type.kind == RowKind) { return NO; } } }
+    s.key = t; return s.made.count <= 4 && s.given.count <= 8 && count > 6;
+}
+- (Function *)function:(UInteger)n from:(Site *)s
+{
+    Function *g = [Function named:[String stringWithFormat:@"irwasm_rarely_%zu", n]]; g.isApart = YES; g.isCold = YES; for (Value *v in s.given) { [g.params addObject:v]; } UInteger count = s.blocks.count;
+    for (UInteger k = 0; k < count; k++) {
+        Block *b = [Block named:s.blocks[k].name]; [g.blocks addObject:b]; for (UInteger i = 0; i < s.blocks[k].body.count; i++) { if (k + 1 < count || i + 1 < s.blocks[k].body.count) { [b.body addObject:s.blocks[k].body[i]]; } }
+    }
+    Instruction *e = s.blocks.lastObject.body.lastObject; Block *end = g.blocks.lastObject; Instruction *r = [Instruction op:@"ret" line:e.line];
+    if (s.made.count == 1) { g.gives = s.made[0].type; [r.values addObject:s.made[0]]; }
+    if (s.made.count > 1) { Type *t = [Type plain:StructKind]; Value *v = [Value of:StructValue type:t]; for (Value *p in s.made) { [t.parts addObject:p.type]; [v.parts addObject:p]; } g.gives = t; [r.values addObject:v]; }
+    if (e.labels.count == 1) { [end.body addObject:r]; } else {
+        // the last step asks once more: the other way is the end
+        Instruction *j = [Instruction op:@"br" line:e.line]; [j.values addObjectsFromArray:e.values]; for (String *l in e.labels) { [j.labels addObject:[l isEqualToString:s.next.name] ? @"~end" : l]; } [end.body addObject:j];
+        Block *b = [Block named:@"~end"]; [b.body addObject:r]; [g.blocks addObject:b];
+    }
+    MutableDictionary<String *, BOOL> *isThere = [MutableDictionary dictionary];
+    for (Block *b in s.stops) { if (isThere[b.name]) { continue; } isThere[b.name] = YES; Block *c = [Block named:b.name]; for (Instruction *i in b.body) { Instruction *x = [Instruction op:i.op line:i.line]; x.how = i.how; x.type = i.type; [c.body addObject:x]; } [g.blocks addObject:c]; }
+    return g;
+}
+- (void)call:(Function *)g at:(Site *)s
+{
+    Block *b = [Block named:s.blocks[0].name]; Instruction *c = [Instruction op:@"call" line:s.blocks[0].body[0].line]; c.how = g.name; c.type = g.gives; for (Value *v in s.given) { [c.values addObject:v]; }
+    String *front = [s.blocks[0].name stringByAppendingString:@"~r"]; if (s.made.count > 0) { c.name = front; } [b.body addObject:c]; String *last = s.blocks.lastObject.name; MutableDictionary<String *, UInteger> *now = [MutableDictionary dictionary];
+    for (UInteger n = 0; n < s.made.count; n++) {
+        now[s.made[n].name] = n + 1; if (s.made.count == 1) { continue; }
+        Instruction *x = [Instruction op:@"extractvalue" line:c.line]; x.name = [String stringWithFormat:@"%@%zu", front, n]; x.type = s.made[n].type; x.place = n; [x.values addObject:[Value local:front type:g.gives]]; [b.body addObject:x];
+    }
+    Instruction *j = [Instruction op:@"br" line:c.line]; [j.labels addObject:s.next.name]; [b.body addObject:j];
+    for (Instruction *i in s.next.body) {
+        if (![i.op isEqualToString:@"phi"]) { break; }
+        for (UInteger n = 0; n < i.labels.count; n++) {
+            if (![i.labels[n] isEqualToString:last]) { continue; }
+            i.labels[n] = b.name; Value *v = i.values[n]; UInteger k = v.form == LocalValue ? now[v.name] : 0; if (k > 0) { i.values[n] = [[Value local:s.made.count == 1 ? front : [String stringWithFormat:@"%@%zu", front, k - 1] type:s.made[k - 1].type] plus:v.offset]; }
+        }
+    }
+    MutableArray<Block *> *blocks = [MutableArray array]; MutableDictionary<String *, BOOL> *isGone = [MutableDictionary dictionary]; for (Block *x in s.blocks) { isGone[x.name] = YES; }
+    for (Block *x in s.function.blocks) { if ([x.name isEqualToString:b.name]) { [blocks addObject:b]; } else if (!isGone[x.name]) { [blocks addObject:x]; } }
+    s.function.blocks = blocks;
+}
+@end
