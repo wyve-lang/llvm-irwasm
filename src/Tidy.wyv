@@ -34,6 +34,9 @@
 /// How often memory was written to on the way here, as a number that no other state of memory has
 @property UInteger written;
 @property UInteger writes;
+/// What was loaded or stored last, and as what: a store elsewhere leaves it as it is
+@property (strong) MutableArray<Value *> *places;
+@property (strong) MutableArray<Type *> *placeTypes;
 /// What each `phi` can be, from all the ways to it that were seen
 @property (strong) MutableArray<Span> *seen;
 @property (strong) MutableDictionary<String *, UInteger> *seenAt;
@@ -102,6 +105,8 @@
 + (UInt64)mask:(Kind)k;
 + (Int64)signed:(UInt64)n kind:(Kind)k;
 + (BOOL)isPure:(Instruction *)i;
+/// Does it store in one of these variables?
++ (BOOL)isLate:(Instruction *)i in:(Dictionary<String *, BOOL> *)variables;
 @end
 
 @implementation Tidy
@@ -110,7 +115,7 @@
 {
     // the second time, what depended on a way that is gone
     for (int n = 0; n < 5; n++) {
-        Tidy *t = [[Tidy alloc] init]; t.function = f; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
+        Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
         t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.seen = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.seenAt = [MutableDictionary dictionary]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
@@ -160,6 +165,7 @@
     UInteger at = 0;
     for (Instruction *i in self.callers) { calls.count[i.how] += 1; for (UInteger n = 0; n < i.values.count; n++) { [calls note:self.given[at] for:[String stringWithFormat:@"%@#%zu", i.how, n]]; at += 1; } }
 }
++ (BOOL)isLate:(Instruction *)i in:(Dictionary<String *, BOOL> *)variables { if (![i.op isEqualToString:@"store"]) { return NO; } return i.values[1].form == LocalValue && variables[i.values[1].name]; }
 /// Variables that only loads and stores of all of it lead to
 - (void)slots
 {
@@ -587,6 +593,34 @@
     return [i.op isEqualToString:@"call"] && !([i.how hasPrefix:@"llvm."] && ![i.how hasPrefix:@"llvm.mem"] && ![i.how hasPrefix:@"llvm.wasm."]);
 }
 - (String *)place:(Value *)v of:(Type *)t { return [String stringWithFormat:@"at %@ %d %zu", [Tidy spell:v], (int)t.kind, self.written]; }
+- (void)keepPlace:(Value *)v of:(Type *)t as:(Value *)what
+{
+    [self hold:[self place:v of:t] as:what];
+    if (self.places.count >= 24) { [self.places removeObjectAtIndex:0]; [self.placeTypes removeObjectAtIndex:0]; }
+    [self.places addObject:v]; [self.placeTypes addObject:t];
+}
+- (BOOL)isVariable:(Value *)v
+{
+    if (v.form == GlobalValue) { return YES; }
+    Instruction *m = [self maker:v]; if (!m) { return NO; } return [m.op isEqualToString:@"alloca"];
+}
+/// Do the two surely not share a byte? Two places from the same address on, or two variables
+- (BOOL)isApart:(Value *)a of:(Type *)t from:(Value *)b of:(Type *)u
+{
+    if ((a.form != LocalValue && a.form != GlobalValue) || (b.form != LocalValue && b.form != GlobalValue)) { return NO; }
+    if (a.form == b.form && [a.name isEqualToString:b.name]) { UInt64 n = (UInt64)[t size]; UInt64 m = (UInt64)[u size]; if (a.offset > 4294900000 || b.offset > 4294900000) { return NO; } return a.offset + n <= b.offset || b.offset + m <= a.offset; }
+    return [self isVariable:a] && [self isVariable:b];
+}
+/// The store `i` changes what is there, and nothing that lies apart from it
+- (void)stored:(Instruction *)i
+{
+    UInteger was = self.written; self.writes += 1; UInteger now = self.writes; UInteger count = self.places.count;
+    for (UInteger n = 0; n < count; n++) {
+        Value *v = self.places[n]; Type *t = self.placeTypes[n]; if (![self isApart:v of:t from:i.values[1] of:i.type]) { continue; }
+        self.written = was; Value *what = [self held:[self place:v of:t]]; self.written = now; if (what) { [self hold:[self place:v of:t] as:what]; }
+    }
+    self.written = now;
+}
 - (void)inside:(Value *)v of:(Int64)size { if (size > 0) { [self hold:[@"within " stringByAppendingString:v.name] as:[Value number:(UInt64)(2147483648 / size) kind:LongKind]]; } }
 - (void)reach:(UInteger)k
 {
@@ -652,9 +686,9 @@
             if (isField) { [self.values addObject:[[Value local:i.name type:[Type plain:PointerKind]] plus:on]]; self.valueOf[name] = self.values.count; }
             [self.made addObject:i]; self.madeAt[i.name] = self.made.count;
         }
-        if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
-        if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { [self hold:[self place:i.values[0] of:i.type] as:[Value local:i.name type:i.type]]; }
-        if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind) { [self hold:[self place:i.values[1] of:i.type] as:i.values[0]]; }
+        if ([i.op isEqualToString:@"store"]) { [self stored:i]; } else if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
+        if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { [self keepPlace:i.values[0] of:i.type as:[Value local:i.name type:i.type]]; }
+        if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind) { [self keepPlace:i.values[1] of:i.type as:i.values[0]]; }
         [body addObject:i];
         if (i.isWithin && i.values.count == 2 && i.values[1].form == LocalValue) { [self inside:i.values[1] of:(Int64)([i.type size])]; }
     }
@@ -672,12 +706,21 @@
 - (void)finish
 {
     MutableArray<Block *> *blocks = [MutableArray array]; MutableDictionary<String *, UInteger> *at = [MutableDictionary dictionary]; MutableArray<Instruction *> *all = [MutableArray array]; MutableDictionary<String *, BOOL> *isUsed = [MutableDictionary dictionary]; MutableArray<Instruction *> *work = [MutableArray array];
+    // what is stored in a variable that nothing else looks at is not needed
+    MutableDictionary<String *, BOOL> *isVariable = [MutableDictionary dictionary]; MutableArray<Instruction *> *late = [MutableArray array];
+    for (UInteger k = 0; k < self.flow.order.count; k++) { for (Instruction *i in [self.flow block:k].body) { if ([i.op isEqualToString:@"alloca"]) { isVariable[i.name] = YES; } } }
     for (UInteger k = 0; k < self.flow.order.count; k++) {
         Block *b = [self.flow block:k]; [blocks addObject:b];
-        for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { i.how = @""; for (UInteger n = 0; n < i.values.count; n++) { i.values[n] = [self now:i.values[n]]; } UInteger c = self.seenAt[[String stringWithFormat:@"%@ ", i.name]]; if (c > 0) { [i note:self.seen[c - 1]]; } } [all addObject:i]; if (i.name.length > 0) { at[i.name] = all.count; } if (![Tidy isPure:i]) { [work addObject:i]; } }
+        for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { i.how = @""; for (UInteger n = 0; n < i.values.count; n++) { i.values[n] = [self now:i.values[n]]; } UInteger c = self.seenAt[[String stringWithFormat:@"%@ ", i.name]]; if (c > 0) { [i note:self.seen[c - 1]]; } } [all addObject:i]; if (i.name.length > 0) { at[i.name] = all.count; } if (![Tidy isPure:i]) { if ([Tidy isLate:i in:isVariable]) { [late addObject:i]; } else { [work addObject:i]; } } }
     }
-    while (work.count > 0) { Instruction *i = work.lastObject; [work removeLastObject]; for (Value *v in i.values) { [self use:v of:all at:at used:isUsed into:work]; } }
-    for (Block *b in blocks) { MutableArray<Instruction *> *kept = [MutableArray array]; for (Instruction *i in b.body) { if (![Tidy isPure:i] || isUsed[i.name]) { [kept addObject:i]; } } b.body = kept; }
+    MutableArray<BOOL> *isTaken = [MutableArray array]; for (UInteger n = 0; n < late.count; n++) { [isTaken addObject:NO]; }
+    BOOL again = YES;
+    while (again) {
+        while (work.count > 0) { Instruction *i = work.lastObject; [work removeLastObject]; for (Value *v in i.values) { [self use:v of:all at:at used:isUsed into:work]; } }
+        for (UInteger n = 0; n < late.count; n++) { if (!isTaken[n] && isUsed[late[n].values[1].name]) { isTaken[n] = YES; [work addObject:late[n]]; } }
+        again = work.count > 0;
+    }
+    for (Block *b in blocks) { MutableArray<Instruction *> *kept = [MutableArray array]; for (Instruction *i in b.body) { BOOL stays = ![Tidy isPure:i]; if (stays) { if ([Tidy isLate:i in:isVariable]) { stays = isUsed[i.values[1].name]; } } if (stays || isUsed[i.name]) { [kept addObject:i]; } } b.body = kept; }
     // a block that only one leads to, which leads nowhere else, goes on in that one
     MutableArray<Block *> *joined = [MutableArray array]; MutableDictionary<String *, UInteger> *partOf = [MutableDictionary dictionary]; MutableArray<UInteger> *placeOf = [MutableArray array];
     for (UInteger k = 0; k < blocks.count; k++) {
