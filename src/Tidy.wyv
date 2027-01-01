@@ -536,6 +536,11 @@
     if ([op isEqualToString:@"zext"] || [op isEqualToString:@"trunc"]) { Value *v = i.values[0]; return v.form == NumberValue ? [Value number:v.number & [Tidy mask:i.type.kind] kind:i.type.kind] : nil; }
     if ([op isEqualToString:@"icmp"]) {
         Value *same = [self held:[String stringWithFormat:@"%@ %@ %@", i.how, [Tidy spell:i.values[0]], [Tidy spell:i.values[1]]]]; if (same) { return same; }
+        // less than something that is not more than `z` is less than `z`
+        if (([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"]) && i.values[0].form == LocalValue) {
+            Value *y = [self held:[@"under " stringByAppendingString:i.values[0].name]];
+            if (y) { Value *fits = [self held:[String stringWithFormat:@"ule %@ %@", [Tidy spell:y], [Tidy spell:i.values[1]]]]; if (fits) { if ([fits isNumber:1]) { return [Value number:[i.how isEqualToString:@"ult"] ? 1 : 0 kind:BitKind]; } } }
+        }
         // `b - a` is not 0 if `a` is less than `b`
         if ([i.values[1] isNumber:1] && ([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"])) {
             Instruction *d = [self maker:i.values[0]]; if (d) { if ([d.op isEqualToString:@"sub"]) { Value *less = [self held:[String stringWithFormat:@"ult %@ %@", [Tidy spell:d.values[1]], [Tidy spell:d.values[0]]]]; if (less) { if ([less isNumber:1]) { return [Value number:[i.how isEqualToString:@"uge"] ? 1 : 0 kind:BitKind]; } } } }
