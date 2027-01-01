@@ -11,6 +11,8 @@
 /// 1 while the calls of a function are looked at, 2 after that
 @property (strong) MutableDictionary<String *, int> *state;
 @property UInteger copies;
+/// Is this the second time, when short functions that call nobody are put in too?
+@property BOOL isLast;
 /// All that is reached, each behind what it calls
 @property (strong) MutableArray<Function *> *order;
 /// Goes down from `main`: what a function is called with is known once all who call it are done
@@ -26,7 +28,10 @@
 @end
 
 @implementation Inliner
-+ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread]; }
++ (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread];
+    // now that the numbers are known, many a check is gone: what is short by now, and calls nobody, goes in as well
+    [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread];
+}
 - (void)spread
 {
     MutableDictionary<String *, BOOL> *isDone = [MutableDictionary dictionary]; MutableDictionary<String *, BOOL> *isLate = [MutableDictionary dictionary];
@@ -44,17 +49,17 @@
 {
     if (f.isInlined) { return YES; }
     if (f.isApart) { return NO; }
-    MutableDictionary<String *, BOOL> *isRoom = [MutableDictionary dictionary]; UInteger n = 0;
+    MutableDictionary<String *, BOOL> *isRoom = [MutableDictionary dictionary]; UInteger n = 0; BOOL calls = NO;
     for (Block *b in f.blocks) {
         for (Instruction *i in b.body) {
             if ([i.op isEqualToString:@"alloca"]) { isRoom[i.name] = YES; continue; }
             if ([@[@"br", @"phi", @"ret", @"extractvalue", @"insertvalue"] containsObject:i.op]) { continue; }
             if ([i.op isEqualToString:@"load"] && isRoom[i.values[0].name]) { continue; }
             if ([i.op isEqualToString:@"store"]) { if (isRoom[i.values[1].name]) { continue; } }
-            n += 1;
+            n += 1; if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { calls = YES; }
         }
     }
-    return n == 0;
+    return self.isLast ? n <= 10 && !calls : n == 0;
 }
 - (void)visit:(Function *)f
 {
