@@ -432,3 +432,58 @@ trap:
   call void @wyve_stop()
   unreachable
 }
+
+; Objects are small, and the engine calls a function of its own to fill or copy any number of bytes that it does not know before: eight at a time are quicker.
+define void @wyve_heap_clear(ptr %p, i64 %n) alwaysinline {
+  %last = trunc i64 %n to i32
+  br label %each
+each:
+  %i = phi i32 [ 0, %0 ], [ %next, %each ]
+  %at = getelementptr i8, ptr %p, i32 %i
+  store i64 0, ptr %at, align 1
+  %next = add i32 %i, 8
+  %more = icmp ult i32 %next, %last
+  br i1 %more, label %each, label %done
+done:
+  ret void
+}
+
+define void @Wyve$Heap_put_at_(ptr %from, i64 %n, i64 %address) alwaysinline {
+  %a = trunc i64 %address to i32
+  %to = inttoptr i32 %a to ptr
+  call void @irwasm_few(ptr %to, ptr %from, i64 %n)
+  ret void
+}
+define void @Wyve$Heap_copy_to_count_(i64 %from, i64 %to, i64 %n) alwaysinline {
+  %a = trunc i64 %from to i32
+  %b = trunc i64 %to to i32
+  %x = inttoptr i32 %a to ptr
+  %y = inttoptr i32 %b to ptr
+  call void @irwasm_few(ptr %y, ptr %x, i64 %n)
+  ret void
+}
+; from 8 to 64 bytes: eight at a time, and the last eight once more
+define void @irwasm_few(ptr %to, ptr %from, i64 %n64) {
+  %n = trunc i64 %n64 to i32
+  %short = sub i32 %n, 8
+  %other = icmp ugt i32 %short, 56
+  br i1 %other, label %any, label %each
+any:
+  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %n64, i1 false)
+  ret void
+each:
+  %i = phi i32 [ 0, %0 ], [ %next, %each ]
+  %a = getelementptr i8, ptr %from, i32 %i
+  %b = getelementptr i8, ptr %to, i32 %i
+  %v = load i64, ptr %a, align 1
+  store i64 %v, ptr %b, align 1
+  %next = add i32 %i, 8
+  %more = icmp ult i32 %next, %short
+  br i1 %more, label %each, label %last
+last:
+  %y = getelementptr i8, ptr %from, i32 %short
+  %z = getelementptr i8, ptr %to, i32 %short
+  %w = load i64, ptr %y, align 1
+  store i64 %w, ptr %z, align 1
+  ret void
+}
