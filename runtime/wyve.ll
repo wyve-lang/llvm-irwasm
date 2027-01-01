@@ -402,3 +402,33 @@ stop:
   call void @wyve_stop()
   unreachable
 }
+
+; A list that is full gets twice the room, as on other machines; a large one a fourth more, as what is not used stays taken here
+define void @Wyve$Heap_grow_size_(i64 %object, i64 %size) nounwind noinline cold {
+  %o = inttoptr i64 %object to ptr
+  %p.all = getelementptr i64, ptr %o, i64 1
+  %p.room = getelementptr i64, ptr %o, i64 3
+  %all = load ptr, ptr %p.all
+  %room = load i64, ptr %p.room
+  %double = shl i64 %room, 1
+  %fourth = lshr i64 %room, 2
+  %some = add i64 %room, %fourth
+  %had = mul i64 %room, %size
+  %large = icmp ugt i64 %had, 262143
+  %twice = select i1 %large, i64 %some, i64 %double
+  ; 32 bytes at first, or four: short lists of small numbers would be moved again and again
+  %fit = udiv i64 32, %size
+  %least = call i64 @llvm.umax.i64(i64 %fit, i64 4)
+  %more = call i64 @llvm.umax.i64(i64 %twice, i64 %least)
+  %bytes = mul i64 %more, %size
+  %new = call ptr @wyve_wasi_realloc(ptr %all, i64 %bytes)
+  %no = icmp eq ptr %new, null
+  br i1 %no, label %trap, label %fine
+fine:
+  store ptr %new, ptr %p.all
+  store i64 %more, ptr %p.room
+  ret void
+trap:
+  call void @wyve_stop()
+  unreachable
+}
