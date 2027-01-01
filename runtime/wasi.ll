@@ -63,15 +63,18 @@ no:
 
 ; how long a piece for `n` bytes is, with what is in front of it; `n` is at most 2^30
 define i32 @heap_length(i32 %n) alwaysinline {
-  %some = call i32 @llvm.umax.i32(i32 %n, i32 1)
-  %up = add i32 %some, 31
-  %r = and i32 %up, -16
-  ret i32 %r
+  %none = icmp eq i32 %n, 0
+  %one = zext i1 %none to i32
+  %some = add i32 %n, %one
+  %more = add i32 %some, 31
+  %all = and i32 %more, -16
+  ret i32 %all
 }
 declare i32 @llvm.umax.i32(i32, i32)
 declare i32 @llvm.umin.i32(i32, i32)
 
-; Is there memory up to `end`, or can there be? An eighth more is asked for than is needed, so that it is not asked often.
+; Is there memory up to `end`, or can there be? Up to a megabyte more is asked for than is needed, so that it is not asked often.
+; Where that is too much, there is next to nothing left anyway
 define i1 @heap_reach(i32 %end) {
   %pages = call i32 @llvm.wasm.memory.size.i32(i32 0)
   %less = sub i32 %end, 1
@@ -80,20 +83,15 @@ define i1 @heap_reach(i32 %end) {
   br i1 %have, label %yes, label %grow
 grow:
   %need = sub i32 %last, %pages
-  %miss = add i32 %need, 1
   %part = lshr i32 %pages, 3
-  %step = add i32 %miss, %part
-  %g = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %step)
-  %no = icmp eq i32 %g, -1
-  br i1 %no, label %exact, label %yes
-exact:
-  %h = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %miss)
-  %never = icmp eq i32 %h, -1
-  br i1 %never, label %none, label %yes
+  %more = call i32 @llvm.umin.i32(i32 %part, i32 16)
+  %extra = add i32 %more, 1
+  %miss = add i32 %need, %extra
+  %g = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %miss)
+  %got = icmp ne i32 %g, -1
+  ret i1 %got
 yes:
   ret i1 true
-none:
-  ret i1 false
 }
 
 ; where the next piece begins

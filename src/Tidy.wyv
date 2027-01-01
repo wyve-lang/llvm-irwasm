@@ -22,6 +22,9 @@
 }
 @end
 
+/// What one way to a `phi` brings, and the place of the next way to the same one, and 1. `isSame`: never less than it was
+typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; UInteger next; } Way;
+
 @interface Tidy : Object
 @property (strong) Function *function;
 @property (strong) Flow *flow;
@@ -38,8 +41,10 @@
 @property (strong) MutableArray<Value *> *places;
 @property (strong) MutableArray<Type *> *placeTypes;
 /// What each `phi` can be, from all the ways to it that were seen
-@property (strong) MutableArray<Span> *seen;
-@property (strong) MutableDictionary<String *, UInteger> *seenAt;
+@property (strong) MutableArray<Way> *ways;
+/// The other `phi` that comes on that way, or nothing
+@property (strong) MutableArray<String *> *from;
+@property (strong) MutableDictionary<String *, UInteger> *wayAt;
 /// For each call: what is given. Told to who asks for it
 @property (strong) MutableArray<Span> *given;
 @property (strong) MutableArray<Instruction *> *callers;
@@ -69,6 +74,12 @@
 /// Notes what each `phi` of the next blocks can be on the way from here
 - (void)reach:(UInteger)k;
 - (void)finish;
+/// What a `phi` can be: all that comes in, also by way of others that lead back to it
+- (Span)webOf:(String *)name;
+/// The most that it can be, read without a sign
+- (UInt64)top:(Value *)v depth:(int)depth;
+/// Is `v`, read without a sign, surely `w` or more?
+- (BOOL)is:(Value *)v atLeast:(Value *)w depth:(int)depth;
 - (void)hold:(String *)key as:(Value *)v;
 - (Value *)held:(String *)key;
 - (Value *)now:(Value *)v;
@@ -115,8 +126,8 @@
 {
     // the second time, what depended on a way that is gone
     for (int n = 0; n < 5; n++) {
-        Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
-        t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.seen = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.seenAt = [MutableDictionary dictionary]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
+        Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.ways = [MutableArray array]; t.from = [MutableArray array]; t.wayAt = [MutableDictionary dictionary]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
+        t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
         [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
@@ -234,6 +245,11 @@
     [self hold:[@"is " stringByAppendingString:cond.name] as:[Value number:yes ? 1 : 0 kind:BitKind]];
     Instruction *i = [self maker:cond]; if (!i) { return; }
     if (([i.op isEqualToString:@"and"] && yes) || ([i.op isEqualToString:@"or"] && !yes)) { for (Value *v in i.values) { [self know:v is:yes]; } return; }
+    // a product that did fit: what was multiplied is not more than that
+    if ([i.op isEqualToString:@"extractvalue"] && !yes) {
+        Instruction *c = [self maker:i.values[0]]; if (!c) { return; } if (c.values.count != 2 || ![c.how hasPrefix:@"llvm.umul.with.overflow.i64"]) { return; }
+        Value *x = c.values[0]; if (x.form == LocalValue && c.values[1].form == NumberValue && c.values[1].number > 3) { UInt64 most = 18446744073709551615 / c.values[1].number; [self hold:[@"under " stringByAppendingString:x.name] as:[Value number:most + 1 kind:LongKind]]; } return;
+    }
     if (![i.op isEqualToString:@"icmp"]) { return; }
     Value *a = i.values[0]; Value *b = i.values[1]; [self know:i.how of:a and:b is:yes]; if (a.form != LocalValue) { return; }
     BOOL isNumber = b.form == NumberValue; Kind k = a.type.kind; Int64 n = isNumber ? [Tidy signed:b.number kind:k] : 0;
@@ -422,6 +438,47 @@
     for (Value *p in v.parts) { [Tidy note:p home:homeOf here:k jump:NO in:others]; }
     if (v.form == LocalValue && !(jumps && homeOf[v.name] == k + 1)) { others[v.name] += 1; }
 }
+- (Span)webOf:(String *)name
+{
+    Span all = {NO, NO, 0, 0};
+    for (int side = 0; side < 2; side++) {
+        MutableArray<String *> *web = [MutableArray array]; [web addObject:name]; BOOL isKnown = YES; BOOL any = NO; Int64 most = 0; UInteger n = 0;
+        while (n < web.count && isKnown) {
+            UInteger k = self.wayAt[web[n]]; n += 1; if (k == 0 || web.count > 24) { isKnown = NO; }
+            while (k > 0 && isKnown) {
+                Way w = self.ways[k - 1]; String *other = self.from[k - 1]; k = w.next;
+                if (side == 0 ? w.hasLow : w.hasHigh) { Int64 x = side == 0 ? w.low : w.high; most = !any ? x : side == 0 ? MIN(most, x) : MAX(most, x); any = YES; continue; }
+                if (side == 0 && w.isSame) { continue; }
+                if (other.length == 0) { isKnown = NO; } else if (![web containsObject:other]) { [web addObject:other]; }
+            }
+        }
+        if (isKnown && any) { if (side == 0) { all.hasLow = YES; all.low = most; } else { all.hasHigh = YES; all.high = most; } }
+    }
+    return all;
+}
+- (UInt64)top:(Value *)v depth:(int)depth
+{
+    UInt64 all = 18446744073709551615; if (v.type.kind != LongKind) { return all; } if (v.form == NumberValue) { return v.number; }
+    Span s = [self span:v depth:4]; if (s.hasLow && s.hasHigh && s.low >= 0) { return (UInt64)s.high; }
+    Instruction *i = [self maker:v]; if (!i || depth == 0) { return all; }
+    if ([i.op isEqualToString:@"select"]) { UInt64 a = [self top:i.values[1] depth:depth - 1]; UInt64 b = [self top:i.values[2] depth:depth - 1]; return MAX(a, b); }
+    if (i.values.count != 2) { return all; } if (i.values[1].form != NumberValue) { return all; }
+    UInt64 a = [self top:i.values[0] depth:depth - 1]; UInt64 n = i.values[1].number;
+    if ([i.op isEqualToString:@"add"]) { return a <= all - n ? a + n : all; }
+    if ([i.op isEqualToString:@"shl"] && n < 63) { n = (UInt64)1 << n; } else if (![i.op isEqualToString:@"mul"]) { return all; }
+    if (n == 0) { return 0; } return a <= all / n ? a * n : all;
+}
+- (BOOL)is:(Value *)v atLeast:(Value *)w depth:(int)depth
+{
+    String *x = [Tidy spell:v]; String *y = [Tidy spell:w]; if ([x isEqualToString:y] && v.form == w.form) { return YES; }
+    Value *h = [self held:[String stringWithFormat:@"uge %@ %@", x, y]]; if (h) { return [h isNumber:1]; }
+    Instruction *i = [self maker:v]; if (!i || depth == 0 || v.type.kind != LongKind) { return NO; }
+    if ([i.op isEqualToString:@"select"]) { return [self is:i.values[1] atLeast:w depth:depth - 1] && [self is:i.values[2] atLeast:w depth:depth - 1]; }
+    if (i.values.count != 2) { return NO; } if (i.values[1].form != NumberValue) { return NO; }
+    UInt64 all = 18446744073709551615; UInt64 n = i.values[1].number; UInt64 a = [self top:i.values[0] depth:3]; BOOL isFine = NO;
+    if ([i.op isEqualToString:@"add"]) { isFine = a <= all - n; } else if ([i.op isEqualToString:@"shl"] && n < 63) { isFine = a <= all >> n; } else if ([i.op isEqualToString:@"mul"] && n > 0) { isFine = a <= all / n; }
+    return isFine && [self is:i.values[0] atLeast:w depth:depth - 1];
+}
 /// A check for overflow that cannot fail, or whose numbers are known
 - (Value *)checked:(Instruction *)i
 {
@@ -442,6 +499,9 @@
             if ([i.how containsString:@"sub."] && x.high - y.low <= most && x.low - y.high >= (isSigned ? -most : 0)) { op = @"sub"; }
             if ([i.how containsString:@"mul."] && isPlus && x.high < 2147483648 && y.high < 2147483648) { if (x.high * y.high <= most) { op = @"mul"; } }
         }
+    }
+    if (op.length == 0 && k == LongKind && [i.how hasPrefix:@"llvm.u"] && (isAdd || (isMul && b.form == NumberValue))) {
+        UInt64 all = 18446744073709551615; UInt64 p = [self top:a depth:3]; UInt64 q = [self top:b depth:3]; if (isAdd ? p <= all - q : q > 0 && p <= all / MAX(q, (UInt64)1)) { op = isAdd ? @"add" : @"mul"; }
     }
     if (op.length == 0 && b.form != NumberValue) { return nil; }
     if (op.length > 0) { }
@@ -563,6 +623,11 @@
         if ([i.values[1] isNumber:1] && ([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"])) {
             Instruction *d = [self maker:i.values[0]]; if (d) { if ([d.op isEqualToString:@"sub"]) { Value *less = [self held:[String stringWithFormat:@"ult %@ %@", [Tidy spell:d.values[1]], [Tidy spell:d.values[0]]]]; if (less) { if ([less isNumber:1]) { return [Value number:[i.how isEqualToString:@"uge"] ? 1 : 0 kind:BitKind]; } } } }
         }
+        if (i.values[0].type.kind == LongKind) {
+            BOOL isLess = [i.how isEqualToString:@"ult"]; BOOL isMore = [i.how isEqualToString:@"ugt"];
+            if ((isLess || [i.how isEqualToString:@"uge"]) && [self is:i.values[0] atLeast:i.values[1] depth:4]) { return [Value number:isLess ? 0 : 1 kind:BitKind]; }
+            if ((isMore || [i.how isEqualToString:@"ule"]) && [self is:i.values[1] atLeast:i.values[0] depth:4]) { return [Value number:isMore ? 0 : 1 kind:BitKind]; }
+        }
         int r = [self compare:i.how of:i.values[0] and:i.values[1]]; if (r >= 0) { return [Value number:r == 1 ? 1 : 0 kind:BitKind]; }
     }
     return [self knownNumber:i];
@@ -636,8 +701,9 @@
                 Value *v = [self now:i.values[n]]; Span s = [self span:v depth:5];
                 // one that only gets larger from what it was is never less than at first
                 Instruction *m = [self maker:v]; BOOL grows = NO; if (m) { if ([m.op isEqualToString:@"add"] && m.values[0].form == LocalValue && m.values[1].form == NumberValue) { Span was = [self span:m.values[0] depth:3]; Span by = [self span:m.values[1] depth:1]; grows = [m.values[0].name isEqualToString:i.name] && was.hasHigh && by.hasLow && by.low >= 0 && s.hasHigh; } }
-                String *key = [String stringWithFormat:@"%@ ", i.name]; UInteger c = self.seenAt[key]; if (c == 0) { Span all = {YES, YES, 4611686018427387904, -4611686018427387904}; [self.seen addObject:all]; self.seenAt[key] = self.seen.count; c = self.seen.count; }
-                Span a = self.seen[c - 1]; if (!grows) { a.hasLow = a.hasLow && s.hasLow; a.low = MIN(a.low, s.low); } a.hasHigh = a.hasHigh && s.hasHigh; a.high = MAX(a.high, s.high); self.seen[c - 1] = a;
+                // another `phi` says what it can be itself, once all is seen
+                Way w = {s.hasLow && !grows, s.hasHigh, grows, s.low, s.high, self.wayAt[i.name]}; [self.ways addObject:w]; self.wayAt[i.name] = self.ways.count;
+                BOOL isChoice = NO; if (m && v.offset == 0) { isChoice = [m.op isEqualToString:@"phi"]; } [self.from addObject:isChoice ? v.name : @""];
             }
         }
         while (self.keys.count > mark) { self.holds[self.keys.lastObject] = self.before.lastObject; [self.keys removeLastObject]; [self.before removeLastObject]; }
@@ -713,7 +779,7 @@
     for (UInteger k = 0; k < self.flow.order.count; k++) { for (Instruction *i in [self.flow block:k].body) { if ([i.op isEqualToString:@"alloca"]) { isVariable[i.name] = YES; } } }
     for (UInteger k = 0; k < self.flow.order.count; k++) {
         Block *b = [self.flow block:k]; [blocks addObject:b];
-        for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { i.how = @""; for (UInteger n = 0; n < i.values.count; n++) { i.values[n] = [self now:i.values[n]]; } UInteger c = self.seenAt[[String stringWithFormat:@"%@ ", i.name]]; if (c > 0) { [i note:self.seen[c - 1]]; } } [all addObject:i]; if (i.name.length > 0) { at[i.name] = all.count; } if (![Tidy isPure:i]) { if ([Tidy isLate:i in:isVariable]) { [late addObject:i]; } else { [work addObject:i]; } } }
+        for (Instruction *i in b.body) { if ([i.op isEqualToString:@"phi"]) { i.how = @""; for (UInteger n = 0; n < i.values.count; n++) { i.values[n] = [self now:i.values[n]]; } if (self.wayAt[i.name] > 0) { [i note:[self webOf:i.name]]; } } [all addObject:i]; if (i.name.length > 0) { at[i.name] = all.count; } if (![Tidy isPure:i]) { if ([Tidy isLate:i in:isVariable]) { [late addObject:i]; } else { [work addObject:i]; } } }
     }
     MutableArray<BOOL> *isTaken = [MutableArray array]; for (UInteger n = 0; n < late.count; n++) { [isTaken addObject:NO]; }
     BOOL again = YES;

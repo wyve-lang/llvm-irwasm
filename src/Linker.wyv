@@ -25,8 +25,10 @@
 - (void)start;
 /// Is `name` reached from `_start`, as the program is written?
 - (BOOL)reaches:(String *)name;
-/// A program that never gives memory back needs no lists of free pieces: `f.only` takes the place of `f`
+/// A program that never gives memory back needs no lists of free pieces, and one that closes no pool none that is left over
 - (void)settle;
+/// `f.only` takes the place of `f`
+- (void)take:(String *)name;
 + (UInteger)find:(Array<Byte> *)part in:(Array<Byte> *)all;
 - (void)find:(String *)name from:(Function *)f line:(UInteger)line;
 - (void)look:(Value *)v;
@@ -66,8 +68,13 @@
 }
 - (void)settle
 {
-    Function *only = [self.module function:@"heap_take.only"]; if (!only || [self reaches:@"free"] || [self reaches:@"realloc"]) { return; }
-    Function *f = [self.module function:@"heap_take"]; if (!f) { return; } f.blocks = only.blocks; f.params = only.params;
+    if (![self reaches:@"wyve_pool_close"]) { [self take:@"wyve_pool_get"]; }
+    if (![self reaches:@"free"] && ![self reaches:@"realloc"]) { [self take:@"heap_take"]; }
+}
+- (void)take:(String *)name
+{
+    Function *only = [self.module function:[name stringByAppendingString:@".only"]]; Function *f = [self.module function:name]; if (!only || !f) { return; }
+    f.blocks = only.blocks; f.params = only.params;
 }
 - (void)find:(String *)name from:(Function *)f line:(UInteger)line
 {

@@ -297,3 +297,27 @@ add:
   store i64 %end, ptr @wyve_out_used
   ret void
 }
+
+; A chunk where no pool is ever closed: none is left over from an earlier one
+define ptr @wyve_pool_get.only(i64 %size, i64 %least) {
+  %most = call ptr @wyve_wasi_calloc(i64 1, i64 %size)
+  %none = icmp eq ptr %most, null
+  br i1 %none, label %fewer, label %fill
+fewer:
+  %few = call ptr @wyve_wasi_calloc(i64 1, i64 %least)
+  %empty = icmp eq ptr %few, null
+  br i1 %empty, label %trap, label %fill
+fill:
+  %c = phi ptr [ %most, %0 ], [ %few, %fewer ]
+  %got = phi i64 [ %size, %0 ], [ %least, %fewer ]
+  %c.end = getelementptr i8, ptr %c, i64 8
+  %e = getelementptr i8, ptr %c, i64 %got
+  store ptr %e, ptr %c.end
+  %c.high = getelementptr i8, ptr %c, i64 16
+  %at = getelementptr i8, ptr %c, i64 32
+  store ptr %at, ptr %c.high
+  ret ptr %c
+trap:
+  call void @wyve_stop()
+  unreachable
+}
