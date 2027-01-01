@@ -45,6 +45,8 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 /// The other `phi` that comes on that way, or nothing
 @property (strong) MutableArray<String *> *from;
 @property (strong) MutableDictionary<String *, UInteger> *wayAt;
+/// On how many ways a `phi` is not less than something that was asked right before they parted
+@property (strong) MutableDictionary<String *, UInteger> *notLess;
 /// For each call: what is given. Told to who asks for it
 @property (strong) MutableArray<Span> *given;
 @property (strong) MutableArray<Instruction *> *callers;
@@ -74,6 +76,8 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 /// Notes what each `phi` of the next blocks can be on the way from here
 - (void)reach:(UInteger)k;
 - (void)finish;
+/// What was compared right before the ways parted that meet in block `k`, or nothing
+- (Instruction *)askedAbove:(UInteger)k;
 /// What a `phi` can be: all that comes in, also by way of others that lead back to it
 - (Span)webOf:(String *)name;
 /// The most that it can be, read without a sign
@@ -137,7 +141,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 {
     // the second time, what depended on a way that is gone
     for (int n = 0; n < 5; n++) {
-        Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.ways = [MutableArray array]; t.from = [MutableArray array]; t.wayAt = [MutableDictionary dictionary]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
+        Tidy *t = [[Tidy alloc] init]; t.function = f; t.places = [MutableArray array]; t.ways = [MutableArray array]; t.from = [MutableArray array]; t.wayAt = [MutableDictionary dictionary]; t.notLess = [MutableDictionary dictionary]; t.placeTypes = [MutableArray array]; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
         t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
@@ -565,9 +569,21 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     String *x = [Tidy spell:v]; String *y = [Tidy spell:w]; if ([x isEqualToString:y] && v.form == w.form) { return YES; }
     Value *h = [self held:[String stringWithFormat:@"uge %@ %@", x, y]]; if (h) { return [h isNumber:1]; }
     Instruction *i = [self maker:v]; if (!i || depth == 0 || v.type.kind != LongKind) { return NO; }
+    if (v.offset == 0) { for (int n = 0; n < 2; n++) { Value *low = [self held:[String stringWithFormat:@"above%d %@", n, v.name]]; if (low) { if ([self is:low atLeast:w depth:depth - 1]) { return YES; } } } }
     Instruction *c = [self fitting:v];
     if (c) { if ([c.how hasPrefix:@"llvm.uadd."]) { return [self is:c.values[0] atLeast:w depth:depth - 1] || [self is:c.values[1] atLeast:w depth:depth - 1]; } if (c.values[1].form == NumberValue && c.values[1].number > 0) { return [self is:c.values[0] atLeast:w depth:depth - 1]; } return NO; }
-    if ([i.op isEqualToString:@"select"]) { return [self is:i.values[1] atLeast:w depth:depth - 1] && [self is:i.values[2] atLeast:w depth:depth - 1]; }
+    if ([i.op isEqualToString:@"select"]) {
+        BOOL a = [self is:i.values[1] atLeast:w depth:depth - 1]; BOOL b = [self is:i.values[2] atLeast:w depth:depth - 1]; if (a && b) { return YES; } if (!a && !b) { return NO; }
+        // the larger of two: one of them is enough
+        Instruction *q = [self maker:i.values[0]]; if (!q) { return NO; } if (![q.op isEqualToString:@"icmp"]) { return NO; }
+        String *one = [Tidy spell:i.values[1]]; String *two = [Tidy spell:i.values[2]]; String *p = [Tidy spell:q.values[0]]; String *r = [Tidy spell:q.values[1]];
+        return [q.how hasPrefix:@"ult"] || [q.how hasPrefix:@"ule"] ? [p isEqualToString:two] && [r isEqualToString:one] : [q.how hasPrefix:@"ugt"] || [q.how hasPrefix:@"uge"] ? [p isEqualToString:one] && [r isEqualToString:two] : NO;
+    }
+    // p - q is not less than w if p is not less than q + w
+    if ([i.op isEqualToString:@"sub"] && v.offset == 0) {
+        Value *s = [self held:[String stringWithFormat:@"plus %@ %@", [Tidy spell:i.values[1]], y]]; if (!s) { s = [self held:[String stringWithFormat:@"plus %@ %@", y, [Tidy spell:i.values[1]]]]; } if (!s) { return NO; }
+        if (![self fitting:s]) { return NO; } return [self is:i.values[0] atLeast:s depth:depth - 1];
+    }
     if (i.values.count != 2) { return NO; } if (i.values[1].form != NumberValue) { return NO; }
     UInt64 all = 18446744073709551615; UInt64 n = i.values[1].number; UInt64 a = [self top:i.values[0] depth:3]; BOOL isFine = NO;
     if ([i.op isEqualToString:@"add"]) { isFine = a <= all - n; } else if ([i.op isEqualToString:@"shl"] && n < 63) { isFine = a <= all >> n; } else if ([i.op isEqualToString:@"mul"] && n > 0) { isFine = a <= all / n; }
@@ -786,12 +802,27 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     self.written = now;
 }
 - (void)inside:(Value *)v of:(Int64)size { if (size > 0) { [self hold:[@"within " stringByAppendingString:v.name] as:[Value number:(UInt64)(2147483648 / size) kind:LongKind]]; } }
+- (Instruction *)askedAbove:(UInteger)k
+{
+    if (k == 0 || self.flow.isLoop[k] || self.flow.ins[k].all.count < 2) { return nil; }
+    Instruction *e = [self.flow block:self.flow.above[k]].body.lastObject; if (![e.op isEqualToString:@"br"] || e.labels.count != 2) { return nil; }
+    Instruction *c = [self maker:e.values[0]]; if (!c) { return nil; } if (![c.op isEqualToString:@"icmp"] || c.values[0].type.kind != LongKind || ![c.how hasPrefix:@"u"]) { return nil; }
+    return c;
+}
 - (void)reach:(UInteger)k
 {
     Block *b = [self.flow block:k]; Instruction *e = b.body.lastObject;
     for (UInteger to in self.flow.outs[k].all) {
         Block *t = [self.flow block:to]; UInteger mark = self.keys.count;
         if ([e.op isEqualToString:@"br"] && e.labels.count == 2) { if (![e.labels[0] isEqualToString:e.labels[1]]) { [self know:e.values[0] is:[e.labels[0] isEqualToString:t.name]]; } }
+        Instruction *asked = [self askedAbove:to];
+        if (asked) {
+            for (Instruction *i in t.body) {
+                if (![i.op isEqualToString:@"phi"]) { break; }
+                if (i.type.kind != LongKind) { continue; }
+                for (UInteger n = 0; n < i.labels.count; n++) { if ([i.labels[n] isEqualToString:b.name]) { for (Value *x in asked.values) { if ([self is:[self now:i.values[n]] atLeast:x depth:5]) { self.notLess[[String stringWithFormat:@"%@ %@", i.name, [Tidy spell:x]]] += 1; } } break; } }
+            }
+        }
         for (Instruction *i in t.body) {
             if (![i.op isEqualToString:@"phi"]) { break; }
             if (i.type.kind != LongKind && i.type.kind != IntKind) { continue; }
@@ -830,6 +861,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
             }
             if (i.how.length > 0) { [self hold:[@"in " stringByAppendingString:i.how] as:[Value local:i.name type:i.type]]; }
             [self.made addObject:i]; self.madeAt[i.name] = self.made.count;
+            if (i.type.kind == LongKind) { Instruction *asked = [self askedAbove:k]; if (asked) { for (int q = 0; q < 2; q++) { Value *x = asked.values[(UInteger)q]; if (x.form == LocalValue && self.notLess[[String stringWithFormat:@"%@ %@", i.name, [Tidy spell:x]]] == self.flow.ins[k].all.count) { [self hold:[String stringWithFormat:@"above%d %@", q, i.name] as:x]; } } } }
             [body addObject:i]; continue;
         }
         if ([i.op isEqualToString:@"alloca"] && self.isSlot[i.name]) { [self hold:[@"in " stringByAppendingString:i.name] as:[Value number:0 kind:i.type.kind]]; continue; }
@@ -853,6 +885,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         }
         // what is there already does not have to be stored again
         if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind && i.values[0].form != StructValue) { Value *there = [self held:[self place:i.values[1] of:i.type]]; if (there) { if ([[Tidy spell:there] isEqualToString:[Tidy spell:i.values[0]]]) { continue; } } }
+        if ([i.op isEqualToString:@"extractvalue"] && i.place == 0 && i.values[0].form == LocalValue) { Instruction *c = [self maker:i.values[0]]; if (c) { if ([c.how hasPrefix:@"llvm.uadd.with.overflow.i64"]) { [self hold:[String stringWithFormat:@"plus %@ %@", [Tidy spell:c.values[0]], [Tidy spell:c.values[1]]] as:[Value local:i.name type:i.type]]; } } }
         if ([i.op isEqualToString:@"store"]) { [self stored:i]; } else if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
         if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { [self keepPlace:i.values[0] of:i.type as:[Value local:i.name type:i.type]]; }
         if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind) { [self keepPlace:i.values[1] of:i.type as:i.values[0]]; }
