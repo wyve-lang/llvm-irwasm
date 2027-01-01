@@ -142,7 +142,7 @@
 }
 - (void)take:(String *)name
 {
-    Function *only = [self.module function:[name stringByAppendingString:@".only"]]; Function *f = [self.module function:name]; if (!only || !f) { return; }
+    Function *only = [self.module function:[name stringByAppendingString:@".only"]]; Function *f = [self.module function:name]; if (!only || !f || only.why.length > 0) { return; }
     f.blocks = only.blocks; f.params = only.params;
 }
 - (void)find:(String *)name from:(Function *)f line:(UInteger)line

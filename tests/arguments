@@ -18,3 +18,4 @@ stops_shift 2 10 11 20
 stops_sub 2 10 11 20
 stops_text 2 10 11 20
 stops_umul 2 6 7 20
+numbered 1 7 100 100000

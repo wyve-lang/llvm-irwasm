@@ -1,0 +1,12 @@
+// Dictionaries with numbers as keys: what is there, what is not, what was taken out, and so many that the table grows
+int main(void)
+{
+    int n = (int)ProcessInfo.arguments[1].integerValue; MutableDictionary<int, int> *d = [MutableDictionary dictionary]; UInt64 x = 12345; UInt64 sum = 0;
+    for (int i = 0; i < n; i++) {
+        x = (x * 1103515245 + 12345) % 2147483648; int k = (int)(x % 3000) - 1500; d[k] += i % 1000;
+        if (x % 5 == 0) { [d removeObjectForKey:k + 1]; }
+        if ([d containsKey:k + 7]) { sum += (UInt64)d[k + 7]; }
+    }
+    int there = 0; for (int k = -1600; k < 1600; k++) { if ([d containsKey:k]) { there += 1; } }
+    Log(@"%zu %d %llu", d.count, there, sum); return 0;
+}

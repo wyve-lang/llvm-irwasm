@@ -35,6 +35,8 @@ Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `
 
 ## Tested
 
+`runtime/wyve.ll` has functions that stand in for some of Wyve's own, which are written with vectors. Each carries the sum of the text it was written for: with a `wyvec` whose function is another one, a program that needs it is refused, and does not give wrong answers. They fit develop of 2 January 2027. Up to Wyve 0.9.3, a dictionary with numbers as keys is refused for that reason.
+
 `tests/run.sh` builds each program in `tests/programs` twice, for this machine and for WebAssembly. Both have to print the same, and to stop for the same arguments, such as when a sum overflows. It runs them in Node, and in wasmtime if that is there. Browsers have not been tried.
 
 Not supported yet: vectors, addresses of functions, structs as parameters, files, and a good part of the C library.

@@ -193,6 +193,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 /// The place of each in those, and 1
 @property (strong) MutableDictionary<String *, UInteger> *functionAt;
 @property (strong) MutableDictionary<String *, UInteger> *globalAt;
+/// Of a function in the runtime that stands in for one of the program: the sum of the text that it was written for
+@property (strong) MutableDictionary<String *, UInt64> *sums;
 /// What is wrong, and where
 @property (copy) String *why;
 - (instancetype)init;
@@ -204,7 +206,7 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @implementation Module
 - (instancetype)init
 {
-    self.functions = [MutableArray array]; self.globals = [MutableArray array]; self.functionAt = [MutableDictionary dictionary]; self.globalAt = [MutableDictionary dictionary]; self.why = @"";
+    self.functions = [MutableArray array]; self.globals = [MutableArray array]; self.functionAt = [MutableDictionary dictionary]; self.globalAt = [MutableDictionary dictionary]; self.sums = [MutableDictionary dictionary]; self.why = @"";
     return self;
 }
 - (Function *)function:(String *)name { UInteger k = self.functionAt[name]; return k > 0 ? self.functions[k - 1] : nil; }

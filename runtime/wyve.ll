@@ -180,6 +180,7 @@ trap:
 
 ; The engine has a way to copy, also for a few bytes
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+; stands in for wyve_out_copy 632824951
 define void @wyve_out_copy(ptr %to, ptr %from, i64 %n) alwaysinline {
   call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %n, i1 false)
   ret void
@@ -299,6 +300,7 @@ add:
 }
 
 ; A chunk where no pool is ever closed: none is left over from an earlier one
+; stands in for wyve_pool_get 766213769
 define ptr @wyve_pool_get.only(i64 %size, i64 %least) {
   %most = call ptr @wyve_wasi_calloc(i64 1, i64 %size)
   %none = icmp eq ptr %most, null
@@ -322,38 +324,35 @@ trap:
   unreachable
 }
 
-; Dictionaries look at eight slots at a time: four bytes that are more than 0 where one is taken, and four that say something of the key. The one with the key `h`;
-; where there is none 0, and 2^32 if the last slot is free
-define i64 @wyve_eight(ptr %s, i64 %h) {
-  %h32 = trunc i64 %h to i32
+; Dictionaries look at eight slots at a time, of four bytes each. A slot is compared with the lower half of `w`, bit by bit. What is left of those where that is no more than
+; the upper half of `w`, put together; and 2^32 if the last of the eight is free
+; stands in for wyve_eight 356303840
+define i64 @wyve_eight(ptr %s, i64 %w) {
+  %h = trunc i64 %w to i32
+  %upper = lshr i64 %w, 32
+  %most = trunc i64 %upper to i32
   br label %each
 each:
-  %k = phi i32 [ 0, %0 ], [ %k.next, %other ]
+  %k = phi i32 [ 0, %0 ], [ %k.next, %each ]
+  %r = phi i32 [ 0, %0 ], [ %r.next, %each ]
   %at = getelementptr i8, ptr %s, i32 %k
-  %key.at = getelementptr i8, ptr %at, i32 4
-  %key = load i32, ptr %key.at, align 4
-  %n = load i32, ptr %at, align 4
-  %same = icmp eq i32 %key, %h32
-  %is = icmp ne i32 %n, 0
-  %both = and i1 %same, %is
-  br i1 %both, label %found, label %other
-other:
-  %k.next = add i32 %k, 8
-  %more = icmp ult i32 %k.next, 64
-  br i1 %more, label %each, label %none
-found:
-  %w = zext i32 %n to i64
-  br label %none
-none:
-  %r = phi i64 [ %w, %found ], [ 0, %other ]
-  %last.at = getelementptr i8, ptr %s, i32 56
-  %last = load i64, ptr %last.at, align 8
-  %free = icmp eq i64 %last, 0
-  %end = select i1 %free, i64 4294967296, i64 0
-  %all = or i64 %r, %end
+  %v = load i32, ptr %at, align 4
+  %far = xor i32 %v, %h
+  %is = icmp ule i32 %far, %most
+  %some = select i1 %is, i32 %far, i32 0
+  %r.next = or i32 %r, %some
+  %k.next = add i32 %k, 4
+  %more = icmp ult i32 %k.next, 32
+  br i1 %more, label %each, label %end
+end:
+  %free = icmp eq i32 %v, 0
+  %last = select i1 %free, i64 4294967296, i64 0
+  %found = zext i32 %r.next to i64
+  %all = or i64 %found, %last
   ret i64 %all
 }
 ; How many of the eight are taken
+; stands in for wyve_eight_taken 349475843
 define i64 @wyve_eight_taken(ptr %s) {
   br label %each
 each:
@@ -364,8 +363,8 @@ each:
   %is = icmp ne i32 %n, 0
   %one = zext i1 %is to i64
   %c.next = add i64 %c, %one
-  %k.next = add i32 %k, 8
-  %more = icmp ult i32 %k.next, 64
+  %k.next = add i32 %k, 4
+  %more = icmp ult i32 %k.next, 32
   br i1 %more, label %each, label %end
 end:
   ret i64 %c.next
@@ -404,6 +403,7 @@ stop:
 }
 
 ; A list that is full gets twice the room, as on other machines; a large one a fourth more, as what is not used stays taken here
+; stands in for Wyve$Heap_grow_size_ 748932788
 define void @Wyve$Heap_grow_size_(i64 %object, i64 %size) nounwind noinline cold {
   %o = inttoptr i64 %object to ptr
   %p.all = getelementptr i64, ptr %o, i64 1
@@ -434,6 +434,7 @@ trap:
 }
 
 ; Objects are small, and the engine calls a function of its own to fill or copy any number of bytes that it does not know before: eight at a time are quicker.
+; stands in for wyve_heap_clear 831971664
 define void @wyve_heap_clear(ptr %p, i64 %n) alwaysinline {
   %last = trunc i64 %n to i32
   br label %each
@@ -448,12 +449,14 @@ done:
   ret void
 }
 
+; stands in for Wyve$Heap_put_at_ 284644922
 define void @Wyve$Heap_put_at_(ptr %from, i64 %n, i64 %address) alwaysinline {
   %a = trunc i64 %address to i32
   %to = inttoptr i32 %a to ptr
   call void @irwasm_few(ptr %to, ptr %from, i64 %n)
   ret void
 }
+; stands in for Wyve$Heap_copy_to_count_ 245330738
 define void @Wyve$Heap_copy_to_count_(i64 %from, i64 %to, i64 %n) alwaysinline {
   %a = trunc i64 %from to i32
   %b = trunc i64 %to to i32
