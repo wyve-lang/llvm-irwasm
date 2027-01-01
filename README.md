@@ -13,21 +13,21 @@ This is a prototype. Of Wyve's tests, 179 run, and print what they print when LL
 
 ## Measured
 
-Against the same seven programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself. An Apple Silicon Mac with Node, the fewest of 6 runs, on 2027-01-01. Less is better everywhere.
+Against the same seven programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself. An Apple Silicon Mac with Node, the fewest of 12 runs, on 2027-01-01. Less is better everywhere.
 
 | | Mcycles | Almide | LLVM `-O3` | bytes | Almide | memory, MB | Almide |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `fib` | 315 | 347 | 340 | 5,418 | 5,618 | 0.3 | 0.4 |
-| `btrees` | 610 | 282 | 865 | 3,933 | 1,761 | 19.0 | 17.6 |
-| `spectralnorm` | 477 | 472 | 822 | 6,826 | 9,368 | 0.4 | 0.5 |
-| `nbody` | 158 | 159 | 155 | 7,768 | 11,710 | 0.3 | 0.4 |
-| `wordfreq` | 356 | 403 | 239 | 12,640 | 12,841 | 2.5 | 17.9 |
-| `strchurn` | 174 | 231 | 233 | 6,176 | 6,323 | 78.6 | 82.3 |
-| `jsonround` | 207 | 207 | 463 | 44,967 | 46,268 | 20.6 | 21.6 |
+| `fib` | 307 | 354 | 336 | 5,418 | 5,618 | 0.3 | 0.4 |
+| `btrees` | 172 | 286 | 854 | 1,648 | 1,761 | 12.8 | 17.6 |
+| `spectralnorm` | 484 | 475 | 824 | 6,826 | 9,368 | 0.4 | 0.5 |
+| `nbody` | 161 | 158 | 160 | 7,768 | 11,710 | 0.3 | 0.4 |
+| `wordfreq` | 357 | 402 | 242 | 12,640 | 12,841 | 2.5 | 17.9 |
+| `strchurn` | 175 | 228 | 228 | 6,176 | 6,323 | 78.6 | 82.3 |
+| `jsonround` | 208 | 207 | 442 | 45,023 | 46,268 | 20.6 | 21.6 |
 
-Six of the seven are at least as good as Almide everywhere, where up to 3% more cycles is taken as the same. **`btrees` is worse in all three**: the change to `wyvec` that made it better had a fault and was taken back. A new one is being designed in [wyve#940](https://github.com/wyve-lang/wyve/issues/940). Things to know about the table:
+Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `spectralnorm` and `nbody` need 2% more. Things to know about the table:
 
-- It does not compare compilers alone. The programs are built by a `wyvec` that is not released yet, with `-Oz`: arrays give back what they grew out of, there is a small sort, and JSON is lighter to read and write, which is not in `develop` yet ([wyve#947](https://github.com/wyve-lang/wyve/issues/947)). The LLVM column is from before these changes.
+- It does not compare compilers alone. The programs are built with `-Oz` by a `wyvec` that is not released yet. `btrees` needs a change that is not in `develop` either ([wyve#1031](https://github.com/wyve-lang/wyve/pull/1031)): without it, it is worse than Almide in all three, with 610 Mcycles, 3,933 bytes and 19.0 MB. The LLVM column is from before these changes.
 - `jsonround` leans on the library more than on this compiler: an array or object that is only filled and written is text from the beginning, where the compiler of Wyve can see that nobody else has it or what is in it. A program that reads what it made gains less.
 - LLVM is faster for `wordfreq`. It has vectors, and this does not.
 - Wyve's programs stop where a whole number overflows. Almide's go on with a wrong number.
