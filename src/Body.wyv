@@ -351,6 +351,14 @@
 {
     Kind k = i.values[0].type.kind; BOOL isLong = k == LongKind;
     if (i.values[1].form != LocalValue && i.values[1].form != GlobalValue && i.values[1].number == 0 && [i.how isEqualToString:@"eq"]) { [self push:i.values[0]]; [self.out byte:isLong ? 0x50 : 0x45]; return; }
+    // is it below 2^28, or 2^62? Long numbers take up to ten bytes; to ask whether anything is left of the upper bits is shorter
+    if (isLong && i.values[1].form == NumberValue && [i.how hasPrefix:@"u"]) {
+        UInt64 n = i.values[1].number; BOOL adds = [i.how isEqualToString:@"ugt"] || [i.how isEqualToString:@"ule"]; BOOL isBelow = [i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"ule"];
+        if (n >= 268435455 && n < 18446744073709551615) {
+            UInt64 top = adds ? n + 1 : n; UInt64 by = 0; while (by < 63 && ((UInt64)1 << by) < top) { by += 1; }
+            if (((UInt64)1 << by) == top) { [self push:i.values[0]]; [self number:by kind:LongKind]; [self.out byte:0x88]; [self.out byte:0x50]; if (!isBelow) { [self.out byte:0x45]; } return; }
+        }
+    }
     Array<String *> *all = @[@"eq", @"ne", @"slt", @"ult", @"sgt", @"ugt", @"sle", @"ule", @"sge", @"uge"]; UInteger n = 0; while (n < all.count && ![all[n] isEqualToString:i.how]) { n += 1; }
     if (n == all.count) { [self wrong:[String stringWithFormat:@"`icmp %@` is not known", i.how] at:i]; return; }
     for (Value *v in i.values) { [self push:v]; if ([i.how hasPrefix:@"s"]) { [self signed:k]; } }
