@@ -362,7 +362,18 @@ more:
   %end = add i32 %from, %all
   %top = load i32, ptr @heap_at
   %is.last = icmp eq i32 %end, %top
-  br i1 %is.last, label %longer, label %move
+  br i1 %is.last, label %last, label %move
+last:
+  ; A small one moves if there is a place for it. If each only got longer, as one that is made again and again with few bytes and then grows, the list of few
+  ; bytes would always be empty, and every time a new one be begun.
+  %few = icmp ule i32 %want, 1040
+  br i1 %few, label %look, label %longer
+look:
+  %c = lshr i32 %want, 4
+  %list = getelementptr [96 x ptr], ptr @heap_free, i32 0, i32 %c
+  %first = load ptr, ptr %list
+  %empty = icmp eq ptr %first, null
+  br i1 %empty, label %longer, label %move
 longer:
   %to = add i32 %from, %want
   %got = call i1 @heap_reach(i32 %to)
