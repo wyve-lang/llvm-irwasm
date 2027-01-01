@@ -442,6 +442,7 @@
         [self set:r + 1]; return;
     }
     [self push:a]; [self push:b]; [self.out byte:0x7e]; [self set:r];
+    if (isSigned && isKnown && b.number > 1 && b.number < half) { UInt64 most = half / b.number; [self push:a]; [self number:most kind:LongKind]; [self.out byte:0x7c]; [self number:2 * most kind:LongKind]; [self.out byte:0x56]; [self set:r + 1]; return; }
     if (!isSigned && isKnown && b.number > 0) { [self push:a]; [self number:18446744073709551615 / b.number kind:LongKind]; [self.out byte:0x56]; [self set:r + 1]; return; }
     // two small numbers fit; else dividing it again has to give what it was
     if (isSigned) { for (Value *v in i.values) { [self push:v]; [self number:2147483648 kind:LongKind]; [self.out byte:0x7c]; } } else { [self push:a]; [self push:b]; }

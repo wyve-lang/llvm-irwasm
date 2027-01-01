@@ -31,6 +31,9 @@
 @property (strong) MutableArray<Value *> *values;
 @property (strong) MutableDictionary<String *, UInteger> *valueOf;
 @property (strong) MutableArray<Instruction *> *made;
+/// How often memory was written to on the way here, as a number that no other state of memory has
+@property UInteger written;
+@property UInteger writes;
 /// What each `phi` can be, from all the ways to it that were seen
 @property (strong) MutableArray<Span> *seen;
 @property (strong) MutableDictionary<String *, UInteger> *seenAt;
@@ -52,6 +55,9 @@
 - (void)mark:(Instruction *)i;
 - (void)choices;
 - (void)walk:(UInteger)k;
+- (BOOL)isWriting:(Instruction *)i;
+/// What stands at an address, as long as nothing is written
+- (String *)place:(Value *)v of:(Type *)t;
 - (Value *)leaving:(Value *)v by:(Instruction *)jump to:(String *)label;
 /// `v`, times `size`, is a distance in memory, which has less than 2^31 bytes on either side: LLVM promises that of `inbounds`, and that the index itself fits
 - (void)inside:(Value *)v of:(Int64)size;
@@ -72,6 +78,8 @@
 - (int)compare:(String *)how of:(Value *)a and:(Value *)b;
 /// A block that only asks a `phi`: who comes with a known answer goes right on to where that leads
 - (BOOL)shorten;
+/// A branch whose two ways do nothing and meet again: what differs is chosen without a jump
+- (BOOL)flatten;
 + (void)note:(Value *)v home:(Dictionary<String *, UInteger> *)homeOf here:(UInteger)k jump:(BOOL)jumps in:(MutableDictionary<String *, UInteger> *)others;
 /// What `i` gives, if that is known, or `nil`
 - (Value *)known:(Instruction *)i;
@@ -97,13 +105,13 @@
 + (void)run:(Function *)f noting:(Calls *)calls
 {
     // the second time, what depended on a way that is gone
-    for (int n = 0; n < 4; n++) {
+    for (int n = 0; n < 5; n++) {
         Tidy *t = [[Tidy alloc] init]; t.function = f; t.flow = [Flow of:f]; if (t.flow.why.length > 0 || t.flow.order.count == 0) { return; }
         t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.seen = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.seenAt = [MutableDictionary dictionary]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
-        [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
-        if (n == 3 && calls) { [t tell:calls]; }
+        [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { return; }
+        if (n == 4 && calls) { [t tell:calls]; }
     }
 }
 + (UInt64)mask:(Kind)k { return k == BitKind ? 1 : k == ByteKind ? 255 : k == ShortKind ? 65535 : k == LongKind ? 18446744073709551615 : 4294967295; }
@@ -207,8 +215,7 @@
     Instruction *i = [self maker:cond]; if (!i) { return; }
     if (([i.op isEqualToString:@"and"] && yes) || ([i.op isEqualToString:@"or"] && !yes)) { for (Value *v in i.values) { [self know:v is:yes]; } return; }
     if (![i.op isEqualToString:@"icmp"]) { return; }
-    Value *a = i.values[0]; Value *b = i.values[1]; if (a.form != LocalValue) { return; }
-    [self know:i.how of:a and:b is:yes];
+    Value *a = i.values[0]; Value *b = i.values[1]; [self know:i.how of:a and:b is:yes]; if (a.form != LocalValue) { return; }
     BOOL isNumber = b.form == NumberValue; Kind k = a.type.kind; Int64 n = isNumber ? [Tidy signed:b.number kind:k] : 0;
     // the least that it can be, and that there is something greater
     if (isNumber) {
@@ -314,6 +321,45 @@
     if ([w isEqualToString:@"lt"]) { return isBelow ? 1 : notBelow ? 0 : -1; } if ([w isEqualToString:@"ge"]) { return isBelow ? 0 : notBelow ? 1 : -1; }
     if ([w isEqualToString:@"gt"]) { return isAbove ? 1 : notAbove ? 0 : -1; } return isAbove ? 0 : notAbove ? 1 : -1;
 }
+- (BOOL)flatten
+{
+    Function *f = self.function; Flow *w = [Flow of:f]; if (w.why.length > 0) { return NO; }
+    BOOL any = NO; MutableDictionary<String *, BOOL> *isGone = [MutableDictionary dictionary];
+    for (UInteger k = w.order.count; k > 0; k--) {
+        Block *h = [w block:k - 1]; Instruction *e = h.body.lastObject; if (![e.op isEqualToString:@"br"] || e.labels.count != 2 || e.values[0].form != LocalValue) { continue; }
+        MutableArray<String *> *to = [MutableArray array]; MutableArray<String *> *by = [MutableArray array]; BOOL isPlain = YES;
+        for (String *l in e.labels) {
+            Block *b = f.blocks[w.at[l] - 1]; UInteger at = [w place:l]; BOOL isEmpty = b.body.count == 1 && w.ins[at].all.count == 1 && !isGone[l];
+            if (isEmpty) { isEmpty = [b.body[0].op isEqualToString:@"br"] && b.body[0].labels.count == 1; }
+            if (isEmpty) { [to addObject:b.body[0].labels[0]]; [by addObject:l]; } else { [to addObject:l]; [by addObject:h.name]; }
+        }
+        if (![to[0] isEqualToString:to[1]] || [by[0] isEqualToString:by[1]] || [to[0] isEqualToString:h.name]) { continue; }
+        Block *j = f.blocks[w.at[to[0]] - 1]; UInteger differ = 0;
+        for (Instruction *i in j.body) {
+            if (![i.op isEqualToString:@"phi"]) { break; }
+            Value *a = nil; Value *b = nil; for (UInteger n = 0; n < i.labels.count; n++) { if ([i.labels[n] isEqualToString:by[0]]) { a = i.values[n]; } else if ([i.labels[n] isEqualToString:by[1]]) { b = i.values[n]; } }
+            if (!a || !b) { isPlain = NO; break; }
+            if (![[Tidy spell:a] isEqualToString:[Tidy spell:b]] || a.form != b.form) { differ += 1; if (i.type.kind == StructKind || i.type.kind == RowKind) { isPlain = NO; } }
+        }
+        if (!isPlain || differ > 2) { continue; }
+        [h.body removeLastObject]; UInteger made = 0;
+        for (Instruction *i in j.body) {
+            if (![i.op isEqualToString:@"phi"]) { break; }
+            Value *a = nil; Value *b = nil; UInteger n = 0;
+            while (n < i.labels.count) { if ([i.labels[n] isEqualToString:by[0]]) { a = i.values[n]; } else if ([i.labels[n] isEqualToString:by[1]]) { b = i.values[n]; } else { n += 1; continue; } [i.labels removeObjectAtIndex:n]; [i.values removeObjectAtIndex:n]; }
+            if (!a || !b) { continue; }
+            Value *v = a;
+            if (![[Tidy spell:a] isEqualToString:[Tidy spell:b]] || a.form != b.form) {
+                made += 1; Instruction *s = [Instruction op:@"select" line:i.line]; s.type = i.type; s.name = [String stringWithFormat:@"%@~s%zu", i.name, made]; [s.values addObject:e.values[0]]; [s.values addObject:a]; [s.values addObject:b]; [h.body addObject:s]; v = [Value local:s.name type:i.type];
+            }
+            [i.values addObject:v]; [i.labels addObject:h.name];
+        }
+        Instruction *go = [Instruction op:@"br" line:e.line]; [go.labels addObject:to[0]]; [h.body addObject:go]; for (String *l in by) { if (![l isEqualToString:h.name]) { isGone[l] = YES; } } any = YES;
+        // the ways in have changed: what follows from them is looked at the next time
+        return YES;
+    }
+    return any;
+}
 - (BOOL)shorten
 {
     Function *f = self.function; Flow *w = [Flow of:f]; if (w.why.length > 0) { return NO; }
@@ -364,6 +410,10 @@
     BOOL isAdd = [i.how containsString:@"add."]; BOOL isMul = [i.how containsString:@"mul."]; Value *plain = nil;
     if ([b isNumber:0] && !isMul) { plain = a; } else if ([a isNumber:0] && isAdd) { plain = b; } else if ([b isNumber:1] && isMul) { plain = a; } else if (isMul && ([a isNumber:0] || [b isNumber:0])) { plain = [Value number:0 kind:k]; }
     if (plain) { return [Tidy pair:plain]; }
+    if (a.form == NumberValue && b.form == NumberValue && !isMul) {
+        Instruction *c = [Instruction op:isAdd ? @"add" : @"sub" line:0]; c.type = a.type; [c.values addObjectsFromArray:i.values]; Value *r = [self knownNumber:c];
+        if (r) { UInt64 top = half + 1; UInt64 p = a.number & top; UInt64 q = b.number & top; UInt64 s = r.number & top; if ([i.how hasPrefix:@"llvm.s"] && (isAdd ? (p == q && s != p) : (p != q && s != p))) { return nil; } if ([i.how hasPrefix:@"llvm.s"]) { return [Tidy pair:r]; } }
+    }
     Span x = [self span:a depth:5]; Span y = [self span:b depth:5];
     if (x.hasLow && x.hasHigh && y.hasLow && y.hasHigh) {
         Int64 quarter = 2305843009213693952; BOOL isSmall = x.low >= -quarter && x.high <= quarter && y.low >= -quarter && y.high <= quarter; BOOL isPlus = x.low >= 0 && y.low >= 0; Int64 most = k == LongKind ? 4611686018427387904 : (Int64)half; BOOL isSigned = [i.how hasPrefix:@"llvm.s"];
@@ -408,8 +458,13 @@
 - (Value *)knownNumber:(Instruction *)i
 {
     if (i.values.count != 2) { return nil; }
-    Value *a = i.values[0]; Value *b = i.values[1]; Kind k = a.type.kind; if (k == FloatKind || k == DoubleKind || k == PointerKind || k == StructKind) { return nil; }
+    Value *a = i.values[0]; Value *b = i.values[1]; Kind k = a.type.kind;
+    if (a.form == LocalValue && b.form == LocalValue && a.offset == b.offset && [a.name isEqualToString:b.name]) {
+        if ([i.op isEqualToString:@"icmp"]) { return [Value number:[@[@"eq", @"ule", @"uge", @"sle", @"sge"] containsObject:i.how] ? 1 : 0 kind:BitKind]; }
+        if ([@[@"sub", @"xor"] containsObject:i.op]) { return [Value number:0 kind:k]; } if ([@[@"and", @"or"] containsObject:i.op]) { return a; }
+    } if (k == FloatKind || k == DoubleKind || k == PointerKind || k == StructKind) { return nil; }
     BOOL isA = a.form == NumberValue; BOOL isB = b.form == NumberValue; UInt64 m = [Tidy mask:k]; String *op = i.op;
+    if ([op isEqualToString:@"sub"]) { Instruction *sum = [self maker:a]; if (sum) { if ([sum.op isEqualToString:@"add"]) { for (UInteger n = 0; n < 2; n++) { Value *s = sum.values[n]; if (s.form == LocalValue && b.form == LocalValue && [s.name isEqualToString:b.name]) { return sum.values[1 - n]; } } } } }
     if ([op isEqualToString:@"icmp"]) {
         if (!isA || !isB) { return nil; }
         UInt64 x = a.number & m; UInt64 y = b.number & m; Int64 s = [Tidy signed:x kind:k]; Int64 t = [Tidy signed:y kind:k]; String *h = i.how;
@@ -451,7 +506,13 @@
         return w;
     }
     if ([op isEqualToString:@"call"]) { return [i.how containsString:@".with.overflow."] ? [self checked:i] : nil; }
-    if ([op isEqualToString:@"select"]) { if (i.values[0].form == NumberValue) { return i.values[0].number == 1 ? i.values[1] : i.values[2]; } return nil; }
+    if ([op isEqualToString:@"select"]) {
+        Value *a = i.values[1]; Value *b = i.values[2]; if (i.values[0].form == NumberValue) { return i.values[0].number == 1 ? a : b; }
+        if ([[Tidy spell:a] isEqualToString:[Tidy spell:b]] && a.form == b.form) { return a; }
+        if (i.type.kind == BitKind && a.form == NumberValue && b.form == NumberValue) { if (a.number == 1) { return i.values[0]; } i.op = @"xor"; [i.values removeLastObject]; i.values[1] = [Value number:1 kind:BitKind]; }
+        else if (i.type.kind == BitKind && [b isNumber:0]) { i.op = @"and"; [i.values removeLastObject]; } else if (i.type.kind == BitKind && [a isNumber:1]) { i.op = @"or"; [i.values removeObjectAtIndex:1]; }
+        return nil;
+    }
     if ([op isEqualToString:@"freeze"]) { return i.values[0]; }
     if ([@[@"trunc", @"inttoptr", @"ptrtoint", @"zext"] containsObject:op] && i.values[0].form == LocalValue && i.values[0].offset == 0) {
         Instruction *from = [self maker:i.values[0]];
@@ -486,6 +547,12 @@
     return s;
 }
 - (Kind)kind:(Instruction *)i { return [i.op isEqualToString:@"getelementptr"] || [i.op isEqualToString:@"alloca"] ? PointerKind : i.type.kind; }
+- (BOOL)isWriting:(Instruction *)i
+{
+    if ([@[@"store", @"atomicrmw", @"fence"] containsObject:i.op]) { return YES; }
+    return [i.op isEqualToString:@"call"] && !([i.how hasPrefix:@"llvm."] && ![i.how hasPrefix:@"llvm.mem"] && ![i.how hasPrefix:@"llvm.wasm."]);
+}
+- (String *)place:(Value *)v of:(Type *)t { return [String stringWithFormat:@"at %@ %d %zu", [Tidy spell:v], (int)t.kind, self.written]; }
 - (void)inside:(Value *)v of:(Int64)size { if (size > 0) { [self hold:[@"within " stringByAppendingString:v.name] as:[Value number:(UInt64)(2147483648 / size) kind:LongKind]]; } }
 - (void)reach:(UInteger)k
 {
@@ -517,7 +584,7 @@
 }
 - (void)walk:(UInteger)k
 {
-    UInteger mark = self.keys.count; Block *b = [self.flow block:k]; MutableArray<Instruction *> *body = [MutableArray array];
+    UInteger mark = self.keys.count; if (self.flow.ins[k].all.count != 1) { self.writes += 1; self.written = self.writes; } Block *b = [self.flow block:k]; MutableArray<Instruction *> *body = [MutableArray array];
     if (self.flow.ins[k].all.count == 1) {
         Block *p = [self.flow block:self.flow.ins[k].all[0]]; Instruction *e = p.body.lastObject;
         if ([e.op isEqualToString:@"br"] && e.labels.count == 2) { if (![e.labels[0] isEqualToString:e.labels[1]]) { [self know:e.values[0] is:[e.labels[0] isEqualToString:b.name]]; } }
@@ -540,12 +607,16 @@
         if ([i.op isEqualToString:@"call"] && ![i.how hasPrefix:@"llvm."]) { [self mark:i]; }
         if ([i.op isEqualToString:@"br"] && i.labels.count == 2) { if (i.values[0].form == NumberValue) { String *to = i.labels[i.values[0].number == 1 ? 0 : 1]; [i.values removeAllObjects]; [i.labels removeAllObjects]; [i.labels addObject:to]; } }
         if (i.name.length > 0) {
+            if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { Value *same = [self held:[self place:i.values[0] of:i.type]]; if (same) { [self.values addObject:same]; self.valueOf[i.name] = self.values.count; continue; } }
             [self ease:i]; String *name = i.name; Value *v = [i.op isEqualToString:@"getelementptr"] ? [self further:i] : [self known:i];
             if (v) { [self.values addObject:v]; self.valueOf[name] = self.values.count; if (![i.name isEqualToString:name]) { [body addObject:i]; } continue; }
             String *key = [self key:i];
             if (key.length > 0) { Value *same = [self held:key]; if (same) { [self.values addObject:same]; self.valueOf[i.name] = self.values.count; continue; } [self hold:key as:[Value local:i.name type:[self kind:i] == PointerKind ? [Type plain:PointerKind] : i.type]]; }
             [self.made addObject:i]; self.madeAt[i.name] = self.made.count;
         }
+        if ([self isWriting:i]) { self.writes += 1; self.written = self.writes; }
+        if ([i.op isEqualToString:@"load"] && i.type.kind != StructKind) { [self hold:[self place:i.values[0] of:i.type] as:[Value local:i.name type:i.type]]; }
+        if ([i.op isEqualToString:@"store"] && i.type.kind != StructKind) { [self hold:[self place:i.values[1] of:i.type] as:i.values[0]]; }
         [body addObject:i];
         if (i.isWithin && i.values.count == 2 && i.values[1].form == LocalValue) { [self inside:i.values[1] of:(Int64)([i.type size])]; }
     }
@@ -556,7 +627,7 @@
             for (UInteger n = 0; n < i.labels.count; n++) { if ([i.labels[n] isEqualToString:b.name]) { i.values[n] = [self leaving:i.values[n] by:b.body.lastObject to:[self.flow block:to].name]; } } }
     }
     [self reach:k];
-    for (UInteger n in self.below[k].all) { [self walk:n]; }
+    UInteger here = self.written; for (UInteger n in self.below[k].all) { self.written = here; [self walk:n]; }
     while (self.keys.count > mark) { self.holds[self.keys.lastObject] = self.before.lastObject; [self.keys removeLastObject]; [self.before removeLastObject]; }
 }
 /// Takes out the blocks that nothing leads to, and what nobody uses
