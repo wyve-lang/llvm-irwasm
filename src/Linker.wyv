@@ -38,7 +38,13 @@
 {
     Function *main = [self.module function:@"main"]; if (!main) { [self.module wrong:@"there is no `main`" line:0]; return; }
     Function *f = [Function named:@"_start"]; Block *b = [Block named:@""]; [f.blocks addObject:b];
-    Instruction *c = [Instruction op:@"call" line:0]; c.how = @"main"; c.type = main.gives; c.name = @"code"; for (Value *p in main.params) { [c.values addObject:[Value number:0 kind:p.type.kind]]; } [b.body addObject:c];
+    Instruction *c = [Instruction op:@"call" line:0]; c.how = @"main"; c.type = main.gives; c.name = @"code";
+    if (main.params.count == 2) {
+        Instruction *v = [Instruction op:@"call" line:0]; v.how = @"irwasm_arguments"; v.type = [Type plain:PointerKind]; v.name = @"argv"; [b.body addObject:v];
+        Value *at = [Value of:GlobalValue type:[Type plain:PointerKind]]; at.name = @"irwasm_argc"; Instruction *n = [Instruction op:@"load" line:0]; n.type = [Type plain:IntKind]; n.name = @"argc"; [n.values addObject:at]; [b.body addObject:n];
+        [c.values addObject:[Value local:@"argc" type:n.type]]; [c.values addObject:[Value local:@"argv" type:v.type]];
+    }
+    [b.body addObject:c];
     Instruction *e = [Instruction op:@"call" line:0]; e.how = @"irwasm_end"; [e.values addObject:main.gives.kind == IntKind ? [Value local:@"code" type:main.gives] : [Value number:0 kind:IntKind]]; [b.body addObject:e];
     [b.body addObject:[Instruction op:@"ret" line:0]]; [self.module add:f];
 }
@@ -59,7 +65,8 @@
 }
 - (UInteger)type:(Function *)f
 {
-    Bytes *b = [[Bytes alloc] init]; [b byte:0x60]; [b count:f.params.count]; for (Value *p in f.params) { [b byte:[Body typeOf:p.type.kind]]; }
+    Bytes *b = [[Bytes alloc] init]; [b byte:0x60]; Bytes *given = [[Bytes alloc] init]; for (Value *p in f.params) { if (p.type.kind == StructKind) { for (Type *t in p.type.parts) { [given byte:[Body typeOf:t.kind]]; } } else { [given byte:[Body typeOf:p.type.kind]]; } }
+    [b count:given.all.count]; [b add:given];
     if (f.gives.kind == NoKind) { [b byte:0]; } else if (f.gives.kind == StructKind) { [b count:f.gives.parts.count]; for (Type *t in f.gives.parts) { [b byte:[Body typeOf:t.kind]]; } } else { [b byte:1]; [b byte:[Body typeOf:f.gives.kind]]; }
     MutableString *key = [MutableString string]; for (Byte x in b.all) { [key appendFormat:@"%d ", (int)x]; }
     UInteger k = self.typeAt[key]; if (k > 0) { return k - 1; }

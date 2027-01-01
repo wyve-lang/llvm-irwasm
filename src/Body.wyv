@@ -140,8 +140,9 @@
 - (void)collect
 {
     for (Value *p in self.function.params) {
-        if (p.type.kind == StructKind || p.type.kind == RowKind) { [self wrong:@"a struct as a parameter is not supported yet" at:nil]; return; }
-        self.localOf[p.name] = self.given + 1; self.given += 1;
+        if (p.type.kind == RowKind) { [self wrong:@"a row as a parameter is not supported" at:nil]; return; }
+        // each part of a struct is one of its own
+        self.localOf[p.name] = self.given + 1; self.given += p.type.kind == StructKind ? p.type.parts.count : 1;
     }
     for (UInteger k = 0; k < self.flow.order.count; k++) {
         for (Instruction *i in [self.flow block:k].body) {
@@ -466,6 +467,15 @@
         if (n < 3 && k != LongKind && k != IntKind) { return NO; }
         [self push:v[0]]; [self.out byte:ops[n] + (n < 3 ? (isLong ? 0x12 : 0) : k == DoubleKind ? 0x0e : 0)]; [self keep:i]; return YES;
     }
+    if ([name hasPrefix:@"llvm.bswap."] && (k == IntKind || k == LongKind)) {
+        // neighbours change places: single bytes, then pairs, then the two halves
+        UInteger t = [self spare:k not:0]; [self push:v[0]]; [self set:t]; UInt64 and = isLong ? 0x83 : 0x71; UInt64 or = isLong ? 0x84 : 0x72; UInt64 shl = isLong ? 0x86 : 0x74; UInt64 shr = isLong ? 0x88 : 0x76;
+        for (UInt64 by = 8; by < (isLong ? 32 : 16); by = by * 2) {
+            UInt64 mask = by == 8 ? 71777214294589695 : 281470681808895; if (!isLong) { mask = mask & 0xffffffff; }
+            [self get:t]; [self number:mask kind:k]; [self.out byte:and]; [self number:by kind:k]; [self.out byte:shl]; [self get:t]; [self number:by kind:k]; [self.out byte:shr]; [self number:mask kind:k]; [self.out byte:and]; [self.out byte:or]; [self set:t];
+        }
+        [self get:t]; [self number:isLong ? 32 : 16 kind:k]; [self.out byte:isLong ? 0x89 : 0x77]; [self keep:i]; return YES;
+    }
     if ([name hasPrefix:@"llvm.copysign."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa6 : 0x98]; [self keep:i]; return YES; }
     Array<String *> *sides = @[@"llvm.smin.", @"llvm.smax.", @"llvm.umin.", @"llvm.umax."]; Array<UInt64> *asks = @[0x48, 0x4a, 0x49, 0x4b];
     for (UInteger n = 0; n < sides.count; n++) {
@@ -477,7 +487,7 @@
 - (void)call:(Instruction *)i
 {
     if ([i.how hasPrefix:@"llvm."]) { if (![self builtIn:i name:i.how]) { [self wrong:[String stringWithFormat:@"`%@` is not supported yet", i.how] at:i]; } return; }
-    for (Value *v in i.values) { [self push:v]; }
+    for (Value *v in i.values) { UInteger parts = v.type.kind == StructKind ? v.type.parts.count : 1; for (UInteger n = 0; n < parts; n++) { [self push:v part:n]; } }
     [self.out byte:0x10]; [self.out count:[self.needs function:i.how]]; [self keep:i];
 }
 - (void)statement:(Instruction *)i
