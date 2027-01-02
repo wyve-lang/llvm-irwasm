@@ -5,6 +5,7 @@
 #import "IR.wyv"
 #import "Flow.wyv"
 #import "Tidy.wyv"
+#import "Hoist.wyv"
 #import "Outliner.wyv"
 
 @interface Inliner : Object
@@ -43,7 +44,7 @@
 @implementation Inliner
 + (void)run:(Module *)m from:(Function *)first { Inliner *i = [[Inliner alloc] init]; i.module = m; i.state = [MutableDictionary dictionary]; i.isSingle = [MutableDictionary dictionary]; i.order = [MutableArray array]; [i visit:first]; [i spread];
     // now that the numbers are known, many a check is gone: what is short by now, and calls nobody, goes in as well
-    [i count]; [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread]; [i dropParams]; [Outliner run:m in:i.order];
+    [i count]; [i.state removeAllObjects]; [i.order removeAllObjects]; i.isLast = YES; [i visit:first]; [i spread]; [i dropParams]; for (Function *f in i.order) { [Hoist run:f]; } [Outliner run:m in:i.order];
 }
 - (void)dropParams
 {

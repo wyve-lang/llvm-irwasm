@@ -17,25 +17,25 @@ Against the same 17 programs written in [Almide](https://github.com/almide/almid
 
 | | Mcycles | Almide | bytes | Almide | MB | Almide |
 |---|---:|---:|---:|---:|---:|---:|
-| `fib` | 303 | 333 | 5,387 | 5,553 | 0.3 | 0.4 |
-| `btrees` | 156 | 260 | 1,648 | 1,872 | 12.8 | 17.6 |
-| `spectralnorm` | **466** | 426 | 6,814 | 8,869 | 0.4 | 0.5 |
-| `nbody` | 143 | 143 | 7,504 | 11,049 | 0.3 | 0.4 |
-| `wordfreq` | 258 | 353 | **13,696** | 12,842 | 2.1 | 17.9 |
-| `strchurn` | 155 | 194 | **7,979** | 6,206 | 30.9 | 42.3 |
-| `jsonround` | **197** | 166 | **44,820** | 44,223 | 15.9 | 16.9 |
-| `fannkuch` | 774 | 754 | 7,355 | 9,230 | 0.3 | 0.4 |
-| `mandelbrot` | **153** | 139 | 4,972 | 7,520 | 0.5 | 0.6 |
-| `fft` | 119 | 125 | 9,631 | 16,291 | 4.3 | 4.4 |
-| `fasta` | 107 | 235 | 7,182 | 7,988 | 0.4 | 0.4 |
-| `mapbuild` | 151 | 177 | 11,807 | 12,071 | 14.9 | 22.1 |
-| `mutset` | **40** | 38 | 7,733 | 9,610 | 0.4 | 0.6 |
-| `listsort` | 9 | 59 | **34,471** | 2,759 | 0.3 | 0.5 |
-| `stations` | 64 | 64 | **15,522** | 12,571 | **2.9** | 2.8 |
-| `strcase` | 171 | 173 | 9,242 | 13,669 | 15.1 | 16.0 |
-| `listpipe` | **98** | 14 | **4,453** | 2,493 | 0.3 | 0.4 |
+| `fib` | 309 | 348 | 5,387 | 5,553 | 0.3 | 0.4 |
+| `btrees` | 165 | 265 | 1,648 | 1,872 | 12.8 | 17.6 |
+| `spectralnorm` | **446** | 430 | 6,790 | 8,869 | 0.4 | 0.5 |
+| `nbody` | 153 | 151 | 7,504 | 11,049 | 0.3 | 0.4 |
+| `wordfreq` | 258 | 377 | **13,540** | 12,842 | 2.1 | 17.9 |
+| `strchurn` | 166 | 219 | **7,939** | 6,206 | 30.9 | 42.3 |
+| `jsonround` | **211** | 179 | **44,748** | 44,223 | 15.9 | 16.9 |
+| `fannkuch` | 768 | 749 | 7,319 | 9,230 | 0.3 | 0.4 |
+| `mandelbrot` | 163 | 159 | 4,964 | 7,520 | 0.5 | 0.6 |
+| `fft` | 144 | 141 | 9,631 | 16,291 | 4.3 | 4.4 |
+| `fasta` | 114 | 243 | 7,182 | 7,988 | 0.4 | 0.4 |
+| `mapbuild` | 165 | 198 | 11,679 | 12,071 | 14.9 | 22.1 |
+| `mutset` | 56 | 55 | 7,677 | 9,610 | 0.4 | 0.6 |
+| `listsort` | 21 | 78 | **34,459** | 2,759 | 0.3 | 0.5 |
+| `stations` | **71** | 68 | **15,310** | 12,571 | **2.9** | 2.8 |
+| `strcase` | 183 | 180 | 9,162 | 13,669 | 15.1 | 16.0 |
+| `listpipe` | **104** | 27 | **4,437** | 2,493 | 0.3 | 0.4 |
 
-Eight are quicker than Almide's, five are slower, and the others are the same. One takes more memory, and six are larger. What is planned is in [issue #3](https://github.com/wyve-lang/llvm-irwasm/issues/3).
+Seven are quicker than Almide's, four are slower, and the others are the same. One takes more memory, and six are larger. What is planned is in [issue #3](https://github.com/wyve-lang/llvm-irwasm/issues/3).
 
 - The first seven were known while this compiler was made. The other ten were written by Almide's author to measure Almide, and then in Wyve with the same steps. Changes have been made for them since.
 - The Mac did other work at the same time, so the cycles are higher than they have to be, for both.

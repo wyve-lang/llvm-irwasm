@@ -37,6 +37,8 @@
 + (Flow *)of:(Function *)f;
 /// The place of a label in `order`
 - (UInteger)place:(String *)label;
+/// Does any way lead there? A `phi` may name one that is not reached any more
+- (BOOL)isReached:(String *)label;
 - (Block *)block:(UInteger)k;
 - (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out;
 - (BOOL)is:(UInteger)a above:(UInteger)b;
@@ -44,6 +46,7 @@
 - (MutableArray<BOOL> *)inLoops;
 @end
 @implementation Flow
+- (BOOL)isReached:(String *)label { UInteger k = self.at[label]; return k > 0 && self.number[k - 1] > 0; }
 - (UInteger)place:(String *)label { return self.number[self.at[label] - 1] - 1; }
 - (Block *)block:(UInteger)k { return self.function.blocks[self.order[k]]; }
 - (void)visit:(UInteger)b seen:(MutableArray<BOOL> *)seen into:(MutableArray<UInteger> *)out

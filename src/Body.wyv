@@ -599,21 +599,39 @@
 /// Is `to` reached by leaving something, and not by standing here?
 - (BOOL)isLeft:(UInteger)to from:(UInteger)k { return to <= k || self.flow.isMet[to]; }
 - (BOOL)hasChoice:(UInteger)to { Block *b = [self.flow block:to]; return [b.body[0].op isEqualToString:@"phi"]; }
+/// What `i` is, coming from `here`
+- (void)next:(Instruction *)i from:(String *)here
+{
+    for (UInteger n = 0; n < i.labels.count; n++) {
+        if (![i.labels[n] isEqualToString:here]) { continue; }
+        UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1; for (UInteger p = 0; p < parts; p++) { [self push:i.values[n] part:p]; } return;
+    }
+    [self wrong:[String stringWithFormat:@"`%%%@` has no value for the way from `%%%@`", i.name, here] at:i];
+}
+/// Is `i`, coming from `here`, the number that it was and a few more?
+- (BOOL)isCount:(Instruction *)i from:(String *)here
+{
+    for (UInteger n = 0; n < i.labels.count; n++) {
+        if (![i.labels[n] isEqualToString:here] || i.values[n].form != LocalValue) { continue; }
+        UInteger at = self.madeAt[i.values[n].name]; if (at == 0) { return NO; } Instruction *m = self.all[at - 1];
+        if (![m.op isEqualToString:@"add"] || m.values.count != 2) { return NO; } return m.values[0].form == LocalValue && [m.values[0].name isEqualToString:i.name] && m.values[1].form == NumberValue;
+    }
+    return NO;
+}
 /// What each `phi` of `to` is, coming from `k`: all are worked out before any is set
 - (void)choices:(UInteger)to from:(UInteger)k
 {
-    Block *b = [self.flow block:to]; String *here = [self.flow block:k].name; MutableArray<Instruction *> *set = [MutableArray array];
+    Block *b = [self.flow block:to]; String *here = [self.flow block:k].name; MutableArray<Instruction *> *set = [MutableArray array]; MutableArray<Instruction *> *counts = [MutableArray array];
     for (Instruction *i in b.body) {
         if (![i.op isEqualToString:@"phi"]) { break; }
         if (self.usesOf[i.name] == 0) { continue; }
-        for (UInteger n = 0; n < i.labels.count; n++) {
-            if (![i.labels[n] isEqualToString:here]) { continue; }
-            UInteger parts = i.type.kind == StructKind ? i.type.parts.count : 1; for (UInteger p = 0; p < parts; p++) { [self push:i.values[n] part:p]; }
-            [set addObject:i]; break;
-        }
-        if (set.count == 0 || set.lastObject != i) { [self wrong:[String stringWithFormat:@"`%%%@` has no value for the way from `%%%@`", i.name, here] at:i]; }
+        if ([self isCount:i from:here]) { [counts addObject:i]; continue; }
+        [self next:i from:here]; [set addObject:i];
     }
     for (UInteger n = set.count; n > 0; n--) { [self keep:set[n - 1]]; }
+    // What only counts on comes last, and needs nothing but itself. As long as the old number is asked for, the new one would need a place of its own, and be moved in
+    // each round. And what only moves stands together then, where `Locals` can see what does not have to
+    for (Instruction *i in counts) { [self next:i from:here]; [self keep:i]; }
 }
 - (void)go:(String *)label from:(UInteger)k
 {

@@ -1,0 +1,41 @@
+// Loops that are over as soon as something was found, and what is used after them; and divisions that stay the same in a loop, also where it never comes to them
+@interface Leaving
++ (int)first:(Array<int> *)xs over:(int)most;
++ (Int64)nested:(int)n;
++ (double)shares:(int)n of:(double)whole;
+@end
+@implementation Leaving
++ (int)first:(Array<int> *)xs over:(int)most
+{
+    BOOL found = NO; int at = -1; int seen = 0; int last = 0;
+    for (UInteger i = 0; i < xs.count && !found; i++) { last = xs[i]; if (last > most) { found = YES; at = (int)i; } else { seen += last; } }
+    return found ? at * 1000 + seen % 1000 : -seen - last;
+}
++ (Int64)nested:(int)n
+{
+    Int64 h = 0; BOOL goes = YES;
+    for (int i = 0; i < n && goes; i++) {
+        BOOL inside = YES; int k = 0; int steps = 0;
+        while (k < 50 && inside) { k += 1; steps += k; if (steps * i > 900) { inside = NO; } else if (k == 40) { break; } h = (h * 31 + k) % 1000003; }
+        if (!inside && k < 7) { goes = NO; h += i; } else { h += steps * (inside ? 2 : 1); }
+    }
+    return goes ? h : -h;
+}
++ (double)shares:(int)n of:(double)whole
+{
+    double sum = 0; double apart = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < i; j++) { if (j % 3 == 0) { continue; } sum += (double)j * (whole / (double)n) + sqrt(whole / 2.0); }
+        if (n < 0) { apart = 1.0 / whole; }
+    }
+    return sum + apart;
+}
+@end
+int main(void)
+{
+    int n = ProcessInfo.arguments[1].intValue; MutableArray<int> *xs = [MutableArray array]; for (int i = 0; i < 200; i++) { [xs addObject:(i * 37) % 101]; }
+    for (int most = 90; most < 103; most += 3) { Log(@"%d", [Leaving first:xs over:most]); }
+    for (int k = 0; k < n; k += 7) { Log(@"%lld", [Leaving nested:k]); }
+    Log(@"%.17g %.17g %.17g", [Leaving shares:n of:3.7], [Leaving shares:n of:0.0], [Leaving shares:0 of:0.0]);
+    return 0;
+}
