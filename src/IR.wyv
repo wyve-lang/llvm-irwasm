@@ -188,6 +188,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 @property BOOL isText;
 @property UInteger address;
 @property BOOL isUsed;
+/// It is only said that there is one
+@property BOOL isOutside;
 + (Global *)named:(String *)name;
 @end
 @implementation Global

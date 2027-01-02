@@ -9,7 +9,7 @@ llvm-irwasm runtime/wyve.ll program.ll runtime/wasi.ll -o program.wasm
 
 `program.ll` is what `wyvec build program.wyv --target wasm32-wasip1 -o program.ll` writes. `runtime/wasi.ll` has the few functions of a C library that a program needs, for WASI preview 1. `runtime/wyve.ll` has short versions of some parts of Wyve's library; what comes first wins.
 
-This is a prototype. Of the programs in Wyve's `tests`, 198 run, and print what they print when LLVM compiles them. 24 are refused with the reason, mostly vectors.
+This is a prototype. All 222 programs in Wyve's `tests` that are for WebAssembly go through, and print what they print when LLVM compiles them.
 
 ## Measured
 
@@ -23,7 +23,7 @@ Against the same seven programs written in [Almide](https://github.com/almide/al
 | `nbody` | 154 | 152 | 154 | 7,768 | 11,710 | 0.3 | 0.4 |
 | `wordfreq` | 350 | 397 | 241 | 12,594 | 12,841 | 2.0 | 17.9 |
 | `strchurn` | 172 | 226 | 206 | 6,176 | 6,323 | 78.6 | 82.3 |
-| `jsonround` | 209 | 207 | 211 | 45,032 | 46,268 | 20.6 | 21.6 |
+| `jsonround` | 209 | 207 | 211 | 45,032 | 46,268 | 21.5 | 21.6 |
 
 Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `spectralnorm`, `nbody` and `jsonround` need 1% more. Things to know about the table:
 
@@ -35,10 +35,10 @@ Nothing is worse than Almide, where up to 3% more cycles is taken as the same: `
 
 ### Ordinary programs
 
-The 198 programs of Wyve's `tests` that run, against the same LLVM IR through LLVM with `-Oz`, on 2027-01-02. They are made to test something and not to be fast or small.
+The 222 programs of Wyve's `tests` that are for WebAssembly, against the same LLVM IR through LLVM with `-Oz`, on 2027-01-02. They are made to test something and not to be fast or small.
 
-- Size: 0.43 of LLVM's in the median. 197 are smaller, and one is 6% larger.
-- Cycles of the 38 that run long enough to tell: 0.89 in the median, from 0.21 to 1.36. Four of the seven slowest use dictionaries or sets with numbers as keys.
+- Size: 0.45 of LLVM's in the median. 221 are smaller, and one is 6% larger.
+- Cycles, measured when 198 of them went through, of the 38 that run long enough to tell: 0.89 in the median, from 0.21 to 1.36. Four of the seven slowest use dictionaries or sets with numbers as keys.
 
 ## Tested
 
@@ -46,7 +46,9 @@ The 198 programs of Wyve's `tests` that run, against the same LLVM IR through LL
 
 `tests/run.sh` builds each program in `tests/programs` twice, for this machine and for WebAssembly. Both have to print the same, and to stop for the same arguments, such as when a sum overflows. It runs them in Node, and in wasmtime if that is there. Browsers have not been tried.
 
-Not supported yet: vectors, addresses of functions, structs as parameters, files, and a good part of the C library.
+`tests/ir` has LLVM IR made at random, for vectors and some instructions that WebAssembly does not have, with what clang makes of it for a Mac. 440 more such programs, with about 100 instructions on vectors each in most of them, gave the same as well. They have no loops and no calls with vectors; those are only tried by Wyve's own programs.
+
+Not supported yet: tables of functions, addresses in data, places in a vector that are only known when it runs, structs as parameters, and a good part of the C library.
 
 ## Where ideas are from
 

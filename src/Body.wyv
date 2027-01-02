@@ -520,11 +520,20 @@
         }
         [self get:t]; [self number:isLong ? 32 : 16 kind:k]; [self.out byte:isLong ? 0x89 : 0x77]; [self keep:i]; return YES;
     }
+    if ([name hasPrefix:@"llvm.fmuladd."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa2 : 0x94]; [self push:v[2]]; [self.out byte:k == DoubleKind ? 0xa0 : 0x92]; [self keep:i]; return YES; }
     if ([name hasPrefix:@"llvm.copysign."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa6 : 0x98]; [self keep:i]; return YES; }
     if ([name hasPrefix:@"llvm.abs."]) {
         // with all bits turned and 1 more where it is less than 0
         UInteger t = [self spare:isLong ? LongKind : IntKind not:0]; Kind in = isLong ? LongKind : IntKind; [self push:v[0]]; [self signed:k]; [self set:t]; [self get:t]; [self get:t]; [self number:isLong ? 63 : 31 kind:in]; [self.out byte:isLong ? 0x87 : 0x75];
         [self.out byte:isLong ? 0x85 : 0x73]; [self get:t]; [self number:isLong ? 63 : 31 kind:in]; [self.out byte:isLong ? 0x87 : 0x75]; [self.out byte:isLong ? 0x7d : 0x6b]; [self cut:k]; [self keep:i]; return YES;
+    }
+    if ([name hasPrefix:@"llvm.fshl."] || [name hasPrefix:@"llvm.fshr."]) {
+        BOOL isUp = [name hasPrefix:@"llvm.fshl."]; BOOL isSame = [[Tidy spell:v[0]] isEqualToString:[Tidy spell:v[1]]] && v[0].form == v[1].form; if (k != LongKind && k != IntKind) { return NO; }
+        if (isSame) { [self push:v[0]]; [self push:v[2]]; [self.out byte:(isUp ? 0x77 : 0x78) + (isLong ? 0x12 : 0)]; [self keep:i]; return YES; }
+        // the upper half of both behind each other, moved up. The other one goes down in two steps, so that it is gone where nothing is moved
+        UInt64 most = isLong ? 63 : 31; UInt64 shl = isLong ? 0x86 : 0x74; UInt64 shr = isLong ? 0x88 : 0x76; UInt64 or = isLong ? 0x84 : 0x72; UInt64 xor = isLong ? 0x85 : 0x73;
+        Value *moved = isUp ? v[0] : v[1]; Value *other = isUp ? v[1] : v[0];
+        [self push:moved]; [self push:v[2]]; [self.out byte:isUp ? shl : shr]; [self push:other]; [self number:1 kind:k]; [self.out byte:isUp ? shr : shl]; [self push:v[2]]; [self number:most kind:k]; [self.out byte:xor]; [self.out byte:isUp ? shr : shl]; [self.out byte:or]; [self keep:i]; return YES;
     }
     Array<String *> *sides = @[@"llvm.smin.", @"llvm.smax.", @"llvm.umin.", @"llvm.umax."]; Array<UInt64> *asks = @[0x48, 0x4a, 0x49, 0x4b];
     for (UInteger n = 0; n < sides.count; n++) {

@@ -27,6 +27,9 @@
 @property (strong) MutableArray<Type *> *named;
 @property (strong) MutableDictionary<String *, UInteger> *namedAt;
 @property (strong) Vectors *vectors;
+/// What has to be done before the instruction that was just read
+@property (strong) MutableArray<Instruction *> *before;
+@property UInteger made;
 - (instancetype)init;
 /// Reads all of it into `module`. What is wrong is in `module.why`.
 - (void)read:(String *)text;
@@ -61,13 +64,19 @@
 - (Function *)head:(BOOL)hasBody;
 - (void)bodyOf:(Function *)f;
 - (Instruction *)instruction;
+/// Works something out before the instruction that is being read
+- (Value *)first:(String *)op of:(Array<Value *> *)values gives:(Kind)k;
+/// What a call gives behind the first `fixed` arguments goes into memory, as C has it on WebAssembly
+- (void)gather:(Instruction *)i from:(UInteger)fixed;
+/// `va_start` and what goes with it
+- (void)more:(Instruction *)i;
 - (void)jumps:(Instruction *)i;
 @end
 
 @implementation Reader
 - (instancetype)init
 {
-    self.module = [[Module alloc] init]; self.words = [MutableArray array]; self.lines = [MutableArray array]; self.named = [MutableArray array]; self.namedAt = [MutableDictionary dictionary]; self.vectors = [[Vectors alloc] init];
+    self.module = [[Module alloc] init]; self.words = [MutableArray array]; self.lines = [MutableArray array]; self.named = [MutableArray array]; self.namedAt = [MutableDictionary dictionary]; self.vectors = [[Vectors alloc] init]; self.before = [MutableArray array];
     return self;
 }
 - (void)wrong:(String *)why { [self.module wrong:why line:self.line + 1]; }
@@ -231,14 +240,14 @@
 - (void)global:(String *)name
 {
     Global *g = [Global named:name]; [self expect:'=']; UInteger from = self.at; [self advice];
-    for (UInteger k = from; k < self.at; k++) { if ([self.words[k].text isEqualToString:@"unnamed_addr"]) { g.isText = YES; } }
+    for (UInteger k = from; k < self.at; k++) { if ([self.words[k].text isEqualToString:@"unnamed_addr"]) { g.isText = YES; } if (self.words[k].sort == 'w' && ([self.words[k].text isEqualToString:@"external"] || [self.words[k].text isEqualToString:@"extern_weak"])) { g.isOutside = YES; } }
     if ([self takeWord:@"global"]) { g.isText = NO; } else if (![self takeWord:@"constant"]) { [self wrong:[String stringWithFormat:@"`%@` is not supported here", [self word].text]]; return; }
     g.type = [self type]; g.alignment = [g.type alignment];
     if (self.at < self.words.count && ![self isSign:',']) {
         Value *v = [self value:g.type]; [self bytes:v into:g.bytes]; BOOL any = NO; for (Byte b in g.bytes) { if (b != 0) { any = YES; } } if (!any) { [g.bytes removeAllObjects]; }
     }
     while ([self take:',']) { if ([self takeWord:@"align"]) { Result<Integer> *n = [[self next].text parseInteger]; g.alignment = (UInteger)[n valueOr:1]; } else { self.at += 1; } }
-    if ([self.module global:name]) { return; }
+    UInteger was = self.module.globalAt[name]; if (was > 0) { if (self.module.globals[was - 1].isOutside && !g.isOutside) { self.module.globals[was - 1] = g; } return; }
     [self.module.globals addObject:g]; self.module.globalAt[name] = self.module.globals.count;
 }
 - (Function *)head:(BOOL)hasBody
@@ -247,7 +256,8 @@
     if (w.sort != '@') { [self wrong:@"the name of a function is expected here"]; return f; }
     [self expect:'('];
     while (![self isSign:')'] && ![self failed]) {
-        if ([self isSign:'.']) { [self wrong:@"a function that takes any number of arguments is not supported"]; return f; }
+        // any number of arguments: they lie one behind the other in memory, and where that is comes last
+        if ([self takeWord:@"..."]) { [f.params addObject:[Value local:@"~more" type:[Type plain:PointerKind]]]; break; }
         Type *t = [self type]; [self advice]; Value *p = [Value local:[String stringWithFormat:@"%zu", f.params.count] type:t];
         if ([self word].sort == '%') { p.name = [self next].text; }
         [f.params addObject:p]; if (![self take:',']) { break; }
@@ -268,6 +278,25 @@
 {
     if (![self takeWord:@"label"]) { [self wrong:@"`label` is expected here"]; return; }
     [i.labels addObject:[self next].text];
+}
+- (Value *)first:(String *)op of:(Array<Value *> *)values gives:(Kind)k
+{
+    self.made += 1; Instruction *i = [Instruction op:op line:self.line + 1]; i.name = [String stringWithFormat:@"~r%zu", self.made]; i.type = [Type plain:k]; [i.values addObjectsFromArray:values]; [self.before addObject:i];
+    return [Value local:i.name type:i.type];
+}
+- (void)gather:(Instruction *)i from:(UInteger)fixed
+{
+    if (i.values.count <= fixed) { [i.values addObject:[Value number:0 kind:PointerKind]]; return; }
+    Type *t = [Type plain:StructKind]; Value *all = [Value of:StructValue type:t]; for (UInteger n = fixed; n < i.values.count; n++) { Value *v = i.values[n]; if (v.type.kind == ManyKind || v.type.kind == StructKind || v.type.kind == RowKind) { [self wrong:@"only plain numbers and addresses can be among any number of arguments"]; } [t.parts addObject:v.type]; [all.parts addObject:v]; }
+    while (i.values.count > fixed) { [i.values removeLastObject]; }
+    Value *at = [self first:@"alloca" of:@[] gives:PointerKind]; self.before.lastObject.type = t; Instruction *s = [Instruction op:@"store" line:self.line + 1]; s.type = t; [s.values addObject:all]; [s.values addObject:at]; [self.before addObject:s]; [i.values addObject:at];
+}
+- (void)more:(Instruction *)i
+{
+    Value *to = i.values[0];
+    if ([i.how hasPrefix:@"llvm.va_end"]) { i.op = @"fence"; [i.values removeAllObjects]; return; }
+    Value *v = [i.how hasPrefix:@"llvm.va_copy"] ? [self first:@"load" of:@[i.values[1]] gives:PointerKind] : [Value local:@"~more" type:[Type plain:PointerKind]];
+    i.op = @"store"; i.how = @""; i.type = v.type; [i.values removeAllObjects]; [i.values addObject:v]; [i.values addObject:to];
 }
 - (Instruction *)instruction
 {
@@ -316,12 +345,26 @@
         i.type = puts ? v.type : v.type.parts[i.place]; return i;
     }
     if ([op isEqualToString:@"call"]) {
-        i.type = [self type]; Word f = [self next]; i.how = f.text;
+        i.type = [self type]; UInteger fixed = 0; BOOL isOpen = NO;
+        if ([self take:'(']) { while (![self isSign:')'] && ![self failed]) { if ([self takeWord:@"..."]) { isOpen = YES; break; } [self type]; [self advice]; fixed += 1; if (![self take:',']) { break; } } [self expect:')']; }
+        Word f = [self next]; i.how = f.text;
         // by an address: `Linker` finds out who that can be
         if (f.sort == '%') { i.how = [@"%" stringByAppendingString:f.text]; }
         else if (f.sort != '@') { [self wrong:[String stringWithFormat:@"`call … %@` is not supported", f.text]]; return i; }
         [self expect:'(']; while (![self isSign:')'] && ![self failed]) { [i.values addObject:[self typed]]; if (![self take:',']) { break; } } [self expect:')'];
+        if (isOpen) { [self gather:i from:fixed]; }
+        if ([i.how hasPrefix:@"llvm.va_"]) { [self more:i]; }
+        // WebAssembly has none of these: they are in the runtime
+        if ([i.how isEqualToString:@"llvm.fma.f64"]) { i.how = @"irwasm_fma"; } if ([i.how isEqualToString:@"llvm.fma.f32"]) { i.how = @"irwasm_fmaf"; }
         return i;
+    }
+    if ([op isEqualToString:@"va_arg"]) {
+        // the next one of any number: each lies where its size says it may
+        Value *at = [self typed]; [self expect:',']; i.type = [self type]; if (i.type.kind == ManyKind || i.type.kind == StructKind || i.type.kind == RowKind) { [self wrong:@"`va_arg` of this type is not supported"]; return i; }
+        Value *p = [self first:@"load" of:@[at] gives:PointerKind];
+        if ([i.type size] == 8) { Value *n = [self first:@"ptrtoint" of:@[p] gives:IntKind]; Value *up = [self first:@"add" of:@[n, [Value number:7 kind:IntKind]] gives:IntKind]; Value *to = [self first:@"and" of:@[up, [Value number:4294967288 kind:IntKind]] gives:IntKind]; p = [self first:@"inttoptr" of:@[to] gives:PointerKind]; }
+        Instruction *s = [Instruction op:@"store" line:self.line + 1]; s.type = p.type; [s.values addObject:[p plus:MAX([i.type size], (UInteger)4)]]; [s.values addObject:at]; [self.before addObject:s];
+        i.op = @"load"; [i.values addObject:p]; return i;
     }
     if ([op isEqualToString:@"atomicrmw"]) { i.how = [self next].text; Value *p = [self typed]; [self expect:',']; Value *v = [self typed]; [i.values addObject:p]; [i.values addObject:v]; i.type = v.type; return i; }
     if ([op isEqualToString:@"fneg"] || [op isEqualToString:@"freeze"]) { Value *v = [self typed]; [i.values addObject:v]; i.type = v.type; return i; }
@@ -347,7 +390,7 @@
             UInteger unnamed = 0; for (UInteger k = 0; k < f.params.count; k++) { if ([f.params[k].name isEqualToString:[String stringWithFormat:@"%zu", unnamed]]) { unnamed += 1; } }
             b = [Block named:[String stringWithFormat:@"%zu", unnamed]]; [f.blocks addObject:b];
         }
-        [b.body addObject:[self instruction]];
+        [self.before removeAllObjects]; Instruction *i = [self instruction]; [b.body addObjectsFromArray:self.before]; [b.body addObject:i];
         if ([self failed]) { return; }
         n = self.line + 1;
     }

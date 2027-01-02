@@ -1,0 +1,14 @@
+// Sums, differences and searches that `wyvec` writes with vectors, at every length around 16 and 32
+int main(void)
+{
+    for (UInteger n = 1; n < 70; n += 3) {
+        MutableArray<int> *x = [MutableArray array]; MutableArray<Byte> *b = [MutableArray array];
+        for (UInteger i = 0; i < n; i++) { [x addObject:(int)(i * 7919 % 2003) - 1000]; [b addObject:(Byte)(i * 37 % 251)]; }
+        int sum = 0; for (int v in x) { sum += v; }
+        int most = -5000; for (int v in x) { most = MAX(most, v); }
+        UInteger odd = 0; for (Byte v in b) { if (v % 2 == 1) { odd += 1; } }
+        Data *d = [Data dataWithBytes:b length:n]; Data *e = [Data dataWithBytes:b length:n];
+        Log(@"%zu: %d %d %zu %d %@", n, sum, most, odd, [d isEqualToData:e] ? 1 : 0, [d base64EncodedString]);
+    }
+    return 0;
+}

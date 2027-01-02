@@ -1,5 +1,7 @@
 // Puts the module together: what the program reaches from `_start`, and nothing else. The stack is in front of all data: one that grows too far runs out
-// of the memory and stops, and does not write over anything. It has 128 KB: most variables are locals, and not there.
+// of the memory and stops, and does not write over anything. It has 128 KB, as most variables are locals and not there, or
+// 64 KB more than all functions need that are in the program, which is enough for each of them to be open once. Where one
+// of those calls itself, it has 1 MB, as with LLVM.
 
 #import "IR.wyv"
 #import "Bytes.wyv"
@@ -25,6 +27,10 @@
 - (void)start;
 /// Is `name` reached from `_start`, as the program is written?
 - (BOOL)reaches:(String *)name;
+/// The same by at least one call in `first`
+- (BOOL)reaches:(String *)name from:(String *)first;
+/// How many bytes the stack gets
+- (UInteger)stack;
 /// A program that never gives memory back needs no lists of free pieces, and one that closes no pool none that is left over
 - (void)settle;
 /// A function whose address is taken is called where that address goes. There is no table of functions: where only one fits a call, that one is called, and where
@@ -65,9 +71,10 @@
     Instruction *e = [Instruction op:@"call" line:0]; e.how = @"irwasm_end"; [e.values addObject:main.gives.kind == IntKind ? [Value local:@"code" type:main.gives] : [Value number:0 kind:IntKind]]; [b.body addObject:e];
     [b.body addObject:[Instruction op:@"ret" line:0]]; [self.module add:f];
 }
-- (BOOL)reaches:(String *)name
+- (BOOL)reaches:(String *)name { return [name isEqualToString:@"_start"] || [self reaches:name from:@"_start"]; }
+- (BOOL)reaches:(String *)name from:(String *)first
 {
-    MutableArray<String *> *work = [MutableArray array]; MutableDictionary<String *, BOOL> *seen = [MutableDictionary dictionary]; [work addObject:@"_start"]; seen[@"_start"] = YES; UInteger n = 0;
+    MutableArray<String *> *work = [MutableArray array]; MutableDictionary<String *, BOOL> *seen = [MutableDictionary dictionary]; [work addObject:first]; UInteger n = 0;
     while (n < work.count) {
         Function *f = [self.module function:work[n]]; n += 1; if (!f) { continue; }
         for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"call"] && !seen[i.how]) { seen[i.how] = YES; [work addObject:i.how]; } } }
@@ -157,7 +164,7 @@
 {
     for (Value *p in v.parts) { [self look:p]; }
     if (v.form != GlobalValue) { return; }
-    Global *g = [self.module global:v.name]; if (g) { g.isUsed = YES; return; }
+    Global *g = [self.module global:v.name]; if (g) { if (g.isOutside && ![g.name isEqualToString:@"__heap_base"]) { [self.module wrong:[String stringWithFormat:@"`%@` is only declared", v.name] line:0]; } g.isUsed = YES; return; }
     [self.module wrong:[String stringWithFormat:@"the address of `%@`: only data has one so far", v.name] line:0];
 }
 /// Where `part` begins in `all`, or the end of `all`
@@ -175,6 +182,15 @@
     UInteger k = self.typeAt[key]; if (k > 0) { return k - 1; }
     [self.types add:b]; self.typeCount += 1; self.typeAt[key] = self.typeCount; return self.typeCount - 1;
 }
+- (UInteger)stack
+{
+    UInteger all = 65536;
+    for (Function *f in self.own) {
+        UInteger room = 0; for (Block *b in f.blocks) { for (Instruction *i in b.body) { if ([i.op isEqualToString:@"alloca"] && (i.type.kind == StructKind || i.type.kind == RowKind)) { room += ([i.type size] + 15) / 16 * 16; } } }
+        all += room; if (room > 0 && [self reaches:f.name from:f.name]) { return MAX(all, (UInteger)1048576); }
+    }
+    return MAX(all, (UInteger)131072);
+}
 - (Bytes *)linked
 {
     Module *m = self.module; Bytes *file = [[Bytes alloc] init]; [self start]; if (m.why.length > 0) { return file; }
@@ -188,8 +204,9 @@
     if (m.why.length > 0) { return file; }
     UInteger count = 0; for (Function *f in self.system) { count += 1; self.needs.functionAt[f.name] = count; } for (Function *f in self.own) { count += 1; self.needs.functionAt[f.name] = count; }
 
+    UInteger stack = [self stack];
     // short texts first, each only once, also where it is a part of another: the long ones before those that may be in them
-    UInteger at = 131072; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0; MutableArray<Byte> *texts = [MutableArray array];
+    UInteger at = stack; Bytes *data = [[Bytes alloc] init]; UInteger pieces = 0; MutableArray<Byte> *texts = [MutableArray array];
     for (UInteger round = 0; round < 3; round++) {
         for (Global *g in m.globals) {
             UInteger size = [g.type size]; if (!g.isUsed || !g.isText || g.alignment > 1 || size > 128 || (size > 15 ? 0 : size > 3 ? 1 : 2) != round) { continue; }
@@ -220,7 +237,7 @@
     for (Function *f in self.own) { UInteger t = [self type:f]; [functions count:t]; Bytes *b = [[Body of:f in:m needs:self.needs] written]; if (m.why.length > 0) { return file; } [code count:b.all.count]; [code add:b]; }
     Bytes *types = [[Bytes alloc] init]; [types count:self.typeCount]; [types add:self.types];
     Bytes *memory = [[Bytes alloc] init]; [memory byte:1]; [memory byte:0]; [memory count:at / 65536 + 1];
-    Bytes *globals = [[Bytes alloc] init]; [globals byte:1]; [globals byte:0x7f]; [globals byte:1]; [globals byte:0x41]; [globals whole:131072]; [globals byte:0x0b];
+    Bytes *globals = [[Bytes alloc] init]; [globals byte:1]; [globals byte:0x7f]; [globals byte:1]; [globals byte:0x41]; [globals whole:(Int64)stack]; [globals byte:0x0b];
     Bytes *exports = [[Bytes alloc] init]; [exports byte:2]; [exports text:@"memory"]; [exports byte:2]; [exports byte:0]; [exports text:@"_start"]; [exports byte:0]; [exports count:self.needs.functionAt[@"_start"] - 1];
     Bytes *all = [[Bytes alloc] init]; [all count:pieces]; [all add:data];
     [file plain:0x6d736100 bytes:4]; [file plain:1 bytes:4];

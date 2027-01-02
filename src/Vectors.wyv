@@ -482,7 +482,7 @@
         MutableArray<String *> *words = [MutableArray array]; for (String *w in [i.how componentsSeparatedByString:@"."]) {
             UInteger n = 1; while (w.length > 1 && w[0] == 'v' && n < w.length && w[n] >= '0' && w[n] <= '9') { n += 1; } [words addObject:n > 1 ? [w substringFromIndex:n] : w];
         }
-        how = [words componentsJoinedByString:@"."];
+        how = [words componentsJoinedByString:@"."]; if ([how isEqualToString:@"llvm.fma.f64"]) { how = @"irwasm_fma"; } if ([how isEqualToString:@"llvm.fma.f32"]) { how = @"irwasm_fmaf"; }
     }
     for (UInteger n = 0; n < count; n++) {
         Instruction *j = [Instruction op:i.op line:self.line]; j.how = how; j.type = [Type plain:k]; for (Value *v in i.values) { [j.values addObject:[self isMany:v.type] ? [self number:n of:v] : v]; }
@@ -528,6 +528,8 @@
         BOOL isOne = n == 4 || n == 5 || (n >= 10 && n < 17); Lanes *a = [self lanes:i.values[0]]; if (!isOne) { [self name:[self both:op lanes:a and:[self lanes:i.values[1]]] as:i]; return YES; }
         Lanes *l = [Lanes count:a.count width:a.width]; for (Value *p in a.parts) { [l.parts addObject:[self simd:op of:@[p]]]; } [self name:l as:i]; return YES;
     }
+    // this may round once or twice, as it is quicker
+    if ([h hasPrefix:@"llvm.fmuladd."]) { [self name:[self both:[s stringByAppendingString:@".add"] lanes:[self both:[s stringByAppendingString:@".mul"] lanes:[self lanes:i.values[0]] and:[self lanes:i.values[1]]] and:[self lanes:i.values[2]]] as:i]; return YES; }
     if ([h hasPrefix:@"llvm.bswap."]) {
         Lanes *a = [self lanes:i.values[0]]; MutableArray<UInteger> *places = [MutableArray array]; for (UInteger n = 0; n < a.count; n++) { for (UInteger b = a.width; b > 0; b--) { [places addObject:n * a.width + b - 1]; } }
         [self name:[self pick:places from:a.parts count:a.count width:a.width] as:i]; return YES;

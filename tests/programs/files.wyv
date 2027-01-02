@@ -1,0 +1,16 @@
+// Writes, reads, adds to and removes files and folders, and says what it finds there
+int main(void)
+{
+    String *dir = @"irwasm_files"; String *path = [dir stringByAppendingString:@"/a.txt"];
+    if (![File createDirectoryAtPath:dir]) { Log(@"no folder"); return 1; }
+    Log(@"%d", [@"one\n" writeToFile:path] ? 1 : 0); Log(@"%d", [@"two\n" appendToFile:path] ? 1 : 0);
+    Result<String *> *r = [String stringWithContentsOfFile:path]; if (!r.ok) { Log(@"not read"); return 2; }
+    Log(@"%zu %@", r.value.length, r.value); Log(@"%d %d", [File fileExistsAtPath:path] ? 1 : 0, [File fileExistsAtPath:@"irwasm_files/b.txt"] ? 1 : 0);
+    // so many names that they do not fit into what is read at once
+    for (int i = 0; i < 150; i++) { [@"x" writeToFile:[String stringWithFormat:@"%@/a name that is rather long, so that they fill more, %d", dir, i]]; }
+    Result<Array<String *> *> *names = [File contentsOfDirectoryAtPath:dir]; if (!names.ok) { Log(@"not listed"); return 3; }
+    UInteger letters = 0; for (String *n in names.value) { letters += n.length; if (n.length > 10) { [File removeItemAtPath:[String stringWithFormat:@"%@/%@", dir, n]]; } } Log(@"%zu names, %zu letters", names.value.count, letters);
+    Log(@"%d %d", [File removeItemAtPath:path] ? 1 : 0, [File removeItemAtPath:dir] ? 1 : 0); Log(@"%d", [File fileExistsAtPath:dir] ? 1 : 0);
+    Log(@"%d", [String stringWithContentsOfFile:@"irwasm_files/none"].ok ? 1 : 0);
+    return 0;
+}
