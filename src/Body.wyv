@@ -521,6 +521,12 @@
         [self get:t]; [self number:isLong ? 32 : 16 kind:k]; [self.out byte:isLong ? 0x89 : 0x77]; [self keep:i]; return YES;
     }
     if ([name hasPrefix:@"llvm.fmuladd."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa2 : 0x94]; [self push:v[2]]; [self.out byte:k == DoubleKind ? 0xa0 : 0x92]; [self keep:i]; return YES; }
+    if ([name hasPrefix:@"llvm.round."]) {
+        // half goes away from 0: one more where at least half was cut off, with the sign of what was given
+        BOOL isLarge = k == DoubleKind; UInt64 more = isLarge ? 0x0e : 0; UInt64 one = isLarge ? 4607182418800017408 : 1065353216; UInt64 half = isLarge ? 4602678819172646912 : 1056964608;
+        [self push:v[0]]; [self.out byte:0x8f + more]; [self number:one kind:k]; [self zero:k]; [self push:v[0]]; [self push:v[0]]; [self.out byte:0x8f + more]; [self.out byte:isLarge ? 0xa1 : 0x93]; [self.out byte:0x8b + more]; [self number:half kind:k]; [self.out byte:isLarge ? 0x66 : 0x60];
+        [self.out byte:0x1b]; [self push:v[0]]; [self.out byte:isLarge ? 0xa6 : 0x98]; [self.out byte:isLarge ? 0xa0 : 0x92]; [self keep:i]; return YES;
+    }
     if ([name hasPrefix:@"llvm.copysign."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa6 : 0x98]; [self keep:i]; return YES; }
     if ([name hasPrefix:@"llvm.abs."]) {
         // with all bits turned and 1 more where it is less than 0

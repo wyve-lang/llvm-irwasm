@@ -160,7 +160,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 /// One that works something out, and that is all
 + (BOOL)isSum:(String *)how
 {
-    for (String *n in @[@"bswap.", @"bitreverse.", @"umin.", @"umax.", @"smin.", @"smax.", @"abs.", @"fabs.", @"sqrt.", @"floor.", @"ceil.", @"trunc.", @"rint.", @"nearbyint.", @"copysign.", @"minnum.", @"maxnum.", @"minimum.", @"maximum.", @"fshl.", @"fshr."]) { if ([how hasPrefix:[@"llvm." stringByAppendingString:n]]) { return YES; } }
+    for (String *n in @[@"bswap.", @"bitreverse.", @"umin.", @"umax.", @"smin.", @"smax.", @"abs.", @"fabs.", @"sqrt.", @"floor.", @"ceil.", @"trunc.", @"rint.", @"round.", @"nearbyint.", @"copysign.", @"minnum.", @"maxnum.", @"minimum.", @"maximum.", @"fshl.", @"fshr."]) { if ([how hasPrefix:[@"llvm." stringByAppendingString:n]]) { return YES; } }
     return NO;
 }
 + (BOOL)isPure:(Instruction *)i

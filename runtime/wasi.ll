@@ -1078,10 +1078,10 @@ none:
 }
 declare i32 @llvm.cttz.i32(i32, i1)
 
-; `a * b + c`, rounded once. Made with clang -O1 from `runtime/fma.c`; compared with what the CPU of a Mac gives for 40 million numbers
+; `a * b + c`, rounded once. Made with clang -O1 from `runtime/fma.c`; compared with what the CPU of a Mac gives for 140 million numbers
 declare i64 @llvm.ctlz.i64(i64, i1 )
 declare i64 @llvm.fshl.i64(i64, i64, i64)
-define double @irwasm_fma(double %0, double %1, double %2) {
+define double @irwasm_fma_slow(double %0, double %1, double %2) noinline {
   %4 = bitcast double %0 to i64
   %5 = bitcast double %1 to i64
   %6 = bitcast double %2 to i64
@@ -1434,6 +1434,60 @@ define double @irwasm_fma(double %0, double %1, double %2) {
 283:
   %284 = phi double [ %18, %16 ], [ %2, %19 ], [ 0.000000e+00, %231 ], [ %248, %246 ], [ %256, %255 ], [ %282, %257 ]
   ret double %284
+}
+
+define double @irwasm_fma(double %0, double %1, double %2) {
+  %4 = bitcast double %0 to i64
+  %5 = bitcast double %1 to i64
+  %6 = bitcast double %2 to i64
+  %7 = sub i64 5764607523034234879, %4
+  %8 = sub i64 5764607523034234879, %5
+  %9 = or i64 %8, %7
+  %10 = sub i64 5764607523034234879, %6
+  %11 = or i64 %9, %10
+  %12 = and i64 %11, 6917529027641081856
+  %13 = icmp eq i64 %12, 0
+  br i1 %13, label %14, label %44
+
+14:
+  %15 = fmul double %0, %1
+  %16 = fmul double %0, 0x41A0000002000000
+  %17 = fmul double %1, 0x41A0000002000000
+  %18 = fsub double %16, %0
+  %19 = fsub double %16, %18
+  %20 = fsub double %17, %1
+  %21 = fsub double %17, %20
+  %22 = fsub double %0, %19
+  %23 = fsub double %1, %21
+  %24 = fmul double %19, %21
+  %25 = fsub double %24, %15
+  %26 = fmul double %19, %23
+  %27 = fadd double %25, %26
+  %28 = fmul double %22, %21
+  %29 = fadd double %28, %27
+  %30 = fmul double %22, %23
+  %31 = fadd double %30, %29
+  %32 = fadd double %15, %2
+  %33 = fsub double %32, %15
+  %34 = fsub double %32, %33
+  %35 = fsub double %15, %34
+  %36 = fsub double %2, %33
+  %37 = fadd double %36, %35
+  %38 = fadd double %37, %31
+  %39 = fmul double %38, 0x3FF0000000000002
+  %40 = fadd double %32, %39
+  %41 = fmul double %38, 0x3FEFFFFFFFFFFFFC
+  %42 = fadd double %32, %41
+  %43 = fcmp une double %40, %42
+  br i1 %43, label %44, label %46
+
+44:
+  %45 = call double @irwasm_fma_slow(double %0, double %1, double %2)
+  br label %46
+
+46:
+  %47 = phi double [ %45, %44 ], [ %40, %14 ]
+  ret double %47
 }
 
 define float @irwasm_fmaf(float %0, float %1, float %2) {

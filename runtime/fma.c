@@ -5,7 +5,7 @@ static inline u bits(double d){ u x; __builtin_memcpy(&x,&d,8); return x; }
 static inline double value(u x){ double d; __builtin_memcpy(&d,&x,8); return d; }
 // a number as m * 2^e, where m has 53 bits
 static inline u take(u x,int*e){ int k=x>>52&2047; u m=x&0xfffffffffffffull; if(k==0){ int z=__builtin_clzll(m)-11; m<<=z; *e=1-z-1075; } else { m|=1ull<<52; *e=k-1075; } return m; }
-double irwasm_fma(double a,double b,double c){
+__attribute__((noinline)) double irwasm_fma_slow(double a,double b,double c){
   u x=bits(a),y=bits(b),z=bits(c),none=1ull<<63; int p,q,r;
   // with something endless, no number, or nothing to multiply, the plain way has no error
   if((x>>52&2047)==2047||(y>>52&2047)==2047||(x&~none)==0||(y&~none)==0) return a*b+c;
@@ -35,6 +35,17 @@ double irwasm_fma(double a,double b,double c){
   u top=cut==64?0:hi>>cut, rest=cut==64?hi:hi<<(64-cut); 
   top+=rest>none||(rest==none&&(top&1));
   return value(sx|(ex==0?top:((u)(ex-1)<<52)+top));
+}
+// Where all three are between 2^-255 and 2^256, nothing that is lost in between can leave the range of a `double`.
+// The product and what it lost (T. J. Dekker, 1971), the sum and what that lost: if both ends of what the rest can be round the same way, that is it.
+double irwasm_fma(double a,double b,double c){
+  u in=(bits(a)+(768ull<<52))&(bits(b)+(768ull<<52))&(bits(c)+(768ull<<52));
+  if((in>>61&3)==3){
+    double p=a*b,k=134217729*a,l=134217729*b,ah=k-(k-a),bh=l-(l-b),al=a-ah,bl=b-bh,e=((ah*bh-p)+ah*bl+al*bh)+al*bl;
+    double t=p+c,v=t-p,f=((p-(t-v))+(c-v))+e,x=t+f*(1+0x1p-51),y=t+f*(1-0x1p-51);
+    if(x==y) return x;
+  }
+  return irwasm_fma_slow(a,b,c);
 }
 float irwasm_fmaf(float a,float b,float c){
   // the product is exact in 64 bits. Where the sum is not, its last bit says so: then it is not rounded twice
