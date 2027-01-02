@@ -670,6 +670,8 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 /// A check for overflow that cannot fail, or whose numbers are known
 - (Value *)checked:(Instruction *)i
 {
+    // a number that is known stands behind the other: that is what is looked for here, and a check of such a product needs no division
+    if (i.values.count == 2 && i.values[0].form == NumberValue && i.values[1].form != NumberValue && ![i.how containsString:@"sub."]) { Value *first = i.values[0]; [i.values removeObjectAtIndex:0]; [i.values addObject:first]; }
     Value *a = i.values[0]; Value *b = i.values[1]; Kind k = a.type.kind; if (k != LongKind && k != IntKind) { return nil; }
     String *op = @""; UInt64 m = [Tidy mask:k]; UInt64 half = m / 2;
     BOOL isAdd = [i.how containsString:@"add."]; BOOL isMul = [i.how containsString:@"mul."]; Value *plain = nil;
@@ -785,6 +787,17 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         return w;
     }
     if ([op isEqualToString:@"call"]) { return [i.how containsString:@".with.overflow."] ? [self checked:i] : nil; }
+    if (i.values.count == 2 && i.values[1].form == NumberValue && i.values[0].form == LocalValue && (i.type.kind == LongKind || i.type.kind == IntKind)) {
+        // the bits above those that a number can have are 0, and taking them away changes nothing
+        BOOL isMask = [op isEqualToString:@"and"]; BOOL isDown = [op isEqualToString:@"ashr"] || [op isEqualToString:@"lshr"]; UInt64 m = i.values[1].number;
+        if (isMask || (isDown && m > 0 && m < 63)) {
+            Span s = [self span:i.values[0] depth:5];
+            if (s.hasLow && s.hasHigh && s.low >= 0) {
+                if (isDown) { if (s.high >> (Int64)m == 0) { return [Value number:0 kind:i.type.kind]; } }
+                else if ((m & (m + 1)) == 0 && m < 4611686018427387904) { if (s.high <= (Int64)m) { return i.values[0]; } }
+            }
+        }
+    }
     if ([op isEqualToString:@"select"]) {
         Value *a = i.values[1]; Value *b = i.values[2]; if (i.values[0].form == NumberValue) { return i.values[0].number == 1 ? a : b; }
         if ([[Tidy spell:a] isEqualToString:[Tidy spell:b]] && a.form == b.form) { return a; }
@@ -810,6 +823,10 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         } }
     }
     if ([op isEqualToString:@"zext"] || [op isEqualToString:@"trunc"]) { Value *v = i.values[0]; return v.form == NumberValue ? [Value number:v.number & [Tidy mask:i.type.kind] kind:i.type.kind] : nil; }
+    // `c - (c - y)` is `y`, whether anything went below 0 on the way or not
+    if ([op isEqualToString:@"sub"] && i.values[1].form == LocalValue && i.values[1].offset == 0) {
+        Instruction *d = [self maker:i.values[1]]; if (d) { if ([d.op isEqualToString:@"sub"] && d.values[0].form == i.values[0].form && [[Tidy spell:d.values[0]] isEqualToString:[Tidy spell:i.values[0]]]) { return d.values[1]; } }
+    }
     // what is left of a sum without one of its two
     if ([op isEqualToString:@"sub"]) { Instruction *c = [self sumOf:i.values[0]]; if (c) { String *y = [Tidy spell:i.values[1]]; for (UInteger n = 0; n < 2; n++) { if (c.values[n].form == i.values[1].form && [[Tidy spell:c.values[n]] isEqualToString:y]) { return c.values[1 - n]; } } } }
     if ([op isEqualToString:@"icmp"]) {
@@ -818,6 +835,14 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         if (([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"]) && i.values[0].form == LocalValue) {
             Value *y = [self held:[@"under " stringByAppendingString:i.values[0].name]];
             if (y) { Value *fits = [self held:[String stringWithFormat:@"ule %@ %@", [Tidy spell:y], [Tidy spell:i.values[1]]]]; if (fits) { if ([fits isNumber:1]) { return [Value number:[i.how isEqualToString:@"ult"] ? 1 : 0 kind:BitKind]; } } }
+        }
+        // counted from the end: `n - 1 - y` is less than `n` if `y` is
+        if (([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"]) && i.values[0].form == LocalValue && i.values[0].offset == 0) {
+            Instruction *d = [self maker:i.values[0]]; if (d) { if ([d.op isEqualToString:@"sub"] && d.values[0].form == LocalValue && d.values[0].offset == 0) {
+                Instruction *last = [self maker:d.values[0]]; BOOL isLast = NO;
+                if (last) { if (last.values.count == 2) { UInt64 n = last.values[1].number; BOOL isOne = last.values[1].form == NumberValue && ([last.op isEqualToString:@"sub"] ? n == 1 : [last.op isEqualToString:@"add"] && n == [Tidy mask:d.type.kind]); isLast = isOne && last.values[0].form == i.values[1].form && [[Tidy spell:last.values[0]] isEqualToString:[Tidy spell:i.values[1]]]; } }
+                if (isLast) { Value *in = [self held:[String stringWithFormat:@"ult %@ %@", [Tidy spell:d.values[1]], [Tidy spell:i.values[1]]]]; if (in) { if ([in isNumber:1]) { return [Value number:[i.how isEqualToString:@"ult"] ? 1 : 0 kind:BitKind]; } } }
+            } }
         }
         // `b - a` is not 0 if `a` is less than `b`
         if ([i.values[1] isNumber:1] && ([i.how isEqualToString:@"ult"] || [i.how isEqualToString:@"uge"])) {
@@ -924,8 +949,10 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
             for (UInteger n = 0; n < i.labels.count; n++) {
                 if (![i.labels[n] isEqualToString:b.name]) { continue; }
                 Value *v = [self now:i.values[n]]; Span s = [self span:v depth:5];
-                // one that only gets larger from what it was is never less than at first
-                Instruction *m = [self maker:v]; BOOL grows = NO; if (m) { if ([m.op isEqualToString:@"add"] && m.values[0].form == LocalValue && m.values[1].form == NumberValue) { Span was = [self span:m.values[0] depth:3]; Span by = [self span:m.values[1] depth:1]; grows = [m.values[0].name isEqualToString:i.name] && was.hasHigh && by.hasLow && by.low >= 0 && s.hasHigh; } }
+                // One that only gets larger from what it was is never less than at first. That the sum fits is known from above alone: what `v` can be is not, as long as
+                // nobody knows how small it was
+                Int64 room = i.type.kind == IntKind ? 1073741823 : 2305843009213693952;
+                Instruction *m = [self maker:v]; BOOL grows = NO; if (m) { if ([m.op isEqualToString:@"add"] && m.values[0].form == LocalValue && m.values[1].form == NumberValue) { Span was = [self span:m.values[0] depth:3]; Span by = [self span:m.values[1] depth:1]; grows = [m.values[0].name isEqualToString:i.name] && was.hasHigh && by.hasLow && by.low >= 0 && by.hasHigh && by.high < room && was.high < room; } }
                 // another `phi` says what it can be itself, once all is seen
                 Way w = {s.hasLow && !grows, s.hasHigh, grows, s.low, s.high, self.wayAt[i.name]}; [self.ways addObject:w]; self.wayAt[i.name] = self.ways.count;
                 BOOL isChoice = NO; if (m && v.offset == 0) { isChoice = [m.op isEqualToString:@"phi"]; } [self.from addObject:isChoice ? v.name : @""];
