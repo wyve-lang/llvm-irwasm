@@ -118,6 +118,13 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
 - (int)compare:(String *)how of:(Value *)a and:(Value *)b;
 /// A block that only asks a `phi`: who comes with a known answer goes right on to where that leads
 - (BOOL)shorten;
+/// `while (k < n && !done)`: where `done` was just set, the loop is over, whatever `k` is. So that way leads right to what comes after the loop, and what is used there
+/// of the loop's own variables is brought along.
+- (BOOL)leaveEarly;
+- (BOOL)leave:(UInteger)h in:(Flow *)w;
+/// `v` with `to` where it has `name`
++ (Value *)swap:(Value *)v name:(String *)name to:(String *)to;
++ (BOOL)has:(Value *)v name:(String *)name;
 /// A branch whose two ways do nothing and meet again: what differs is chosen without a jump
 - (BOOL)flatten;
 /// Two blocks that meet both end with storing the same way: it is done once, where they meet
@@ -161,7 +168,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         t.isSlot = [MutableDictionary dictionary]; t.paramAt = [MutableDictionary dictionary]; if (f.spans.count == f.params.count) { for (UInteger k = 0; k < f.params.count; k++) { t.paramAt[f.params[k].name] = k + 1; } } t.values = [MutableArray array]; t.given = [MutableArray array]; t.callers = [MutableArray array]; t.results = [MutableArray array]; t.valueOf = [MutableDictionary dictionary]; t.made = [MutableArray array]; t.madeAt = [MutableDictionary dictionary];
         t.holds = [MutableDictionary dictionary]; t.keys = [MutableArray array]; t.before = [MutableArray array]; t.texts = [MutableArray array]; t.textAt = [MutableDictionary dictionary]; t.blockOf = [MutableDictionary dictionary]; t.below = [MutableArray array];
         for (UInteger k = 0; k < t.flow.order.count; k++) { [t.below addObject:[Places none]]; } for (UInteger k = 1; k < t.flow.order.count; k++) { [t.below[t.flow.above[k]] add:k]; }
-        [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } for (int c = 0; c < 64; c++) { if (![t sink]) { break; } more = YES; } if ([t merge]) { more = YES; } if ([t unite]) { more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { f.results = t.results; return; }
+        [t sameParams]; [t slots]; [t choices]; [t walk:0]; [t finish]; BOOL more = [t shorten]; if ([t leaveEarly]) { more = YES; } for (int c = 0; c < 64; c++) { if (![t flatten]) { break; } more = YES; } for (int c = 0; c < 64; c++) { if (![t sink]) { break; } more = YES; } if ([t merge]) { more = YES; } if ([t unite]) { more = YES; } if (calls && !more && n > 0) { [t tell:calls]; return; } if (!calls && n > 0 && !more) { f.results = t.results; return; }
         if (n == 4 && calls) { [t tell:calls]; }
     }
 }
@@ -557,6 +564,73 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         }
     }
     return any;
+}
++ (BOOL)has:(Value *)v name:(String *)name { if (v.form == LocalValue) { return [v.name isEqualToString:name]; } for (Value *p in v.parts) { if ([Tidy has:p name:name]) { return YES; } } return NO; }
++ (Value *)swap:(Value *)v name:(String *)name to:(String *)to
+{
+    if (![Tidy has:v name:name]) { return v; } Value *w = [Value of:v.form type:v.type]; w.number = v.number; w.offset = v.offset; w.name = v.form == LocalValue ? to : v.name;
+    for (Value *p in v.parts) { [w.parts addObject:[Tidy swap:p name:name to:to]]; } return w;
+}
+- (BOOL)leaveEarly
+{
+    for (int n = 0; n < 16; n++) {
+        Flow *w = [Flow of:self.function]; if (w.why.length > 0) { return n > 0; } BOOL any = NO;
+        for (UInteger h = 1; h < w.order.count && !any; h++) { if (w.isLoop[h]) { any = [self leave:h in:w]; } }
+        if (!any) { return n > 0; }
+    }
+    return YES;
+}
+- (BOOL)leave:(UInteger)h in:(Flow *)w
+{
+    // the loop begins with nothing but the question whether it goes on, which was worked out at its end
+    Block *head = [w block:h]; Instruction *e = head.body.lastObject; if (![e.op isEqualToString:@"br"] || e.labels.count != 2 || e.values[0].form != LocalValue || [e.labels[0] isEqualToString:e.labels[1]]) { return NO; }
+    Instruction *c = nil; for (UInteger n = 0; n + 1 < head.body.count; n++) { Instruction *i = head.body[n]; if (![i.op isEqualToString:@"phi"]) { return NO; } if ([i.name isEqualToString:e.values[0].name]) { c = i; } } if (!c) { return NO; }
+    UInteger out = [w place:e.labels[1]]; if (w.ins[out].all.count != 1 || out == h) { return NO; } Block *after = [w block:out];
+    for (UInteger n = 0; n < c.values.count; n++) {
+        if (![w isReached:c.labels[n]]) { continue; } UInteger l = [w place:c.labels[n]]; if (l <= h || c.values[n].form != LocalValue) { continue; } Block *last = [w block:l]; if (last.body.lastObject.labels.count != 1) { continue; }
+        // `and` of the two, and one of them is no on the way from `t`
+        Instruction *both = nil; for (Instruction *i in last.body) { if ([i.name isEqualToString:c.values[n].name] && [i.op isEqualToString:@"and"]) { both = i; } } if (!both) { continue; }
+        for (Instruction *q in last.body) {
+            if (![q.op isEqualToString:@"phi"]) { break; } BOOL isAsked = NO; for (Value *v in both.values) { if (v.form == LocalValue && [v.name isEqualToString:q.name]) { isAsked = YES; } } if (!isAsked) { continue; }
+            for (UInteger m = 0; m < q.values.count; m++) {
+                if (![q.values[m] isNumber:0] || ![w isReached:q.labels[m]]) { continue; } UInteger t = [w place:q.labels[m]]; Block *from = [w block:t]; if (t <= h || from.body.lastObject.labels.count != 1) { continue; }
+                // which variables of the loop are used after it, and what each is on that way. Where something else than what comes right after the loop uses one, all stays
+                MutableArray<Instruction *> *needed = [MutableArray array]; MutableArray<Value *> *given = [MutableArray array]; BOOL isPlain = YES;
+                for (UInteger x = 0; x + 1 < head.body.count && isPlain; x++) {
+                    Instruction *p = head.body[x]; BOOL isUsed = NO;
+                    for (UInteger k = 0; k < w.order.count && isPlain; k++) {
+                        for (Instruction *i in [w block:k].body) {
+                            for (UInteger y = 0; y < i.values.count; y++) {
+                                if (![Tidy has:i.values[y] name:p.name]) { continue; } UInteger at = k; if ([i.op isEqualToString:@"phi"]) { if (![w isReached:i.labels[y]]) { continue; } at = [w place:i.labels[y]]; if (k == out) { isUsed = YES; continue; } }
+                                if ([w is:out above:at]) { isUsed = YES; } else if (at != h) { BOOL isIn = NO; for (UInteger z in w.outs[h].all) { if (z != out && [w is:z above:at]) { isIn = YES; } } if (!isIn) { isPlain = NO; } }
+                            }
+                        }
+                    }
+                    if (!isUsed) { continue; } Value *v = nil;
+                    for (UInteger y = 0; y < p.labels.count; y++) { if ([p.labels[y] isEqualToString:last.name]) { v = p.values[y]; } } if (!v) { isPlain = NO; break; }
+                    if (v.form == StructValue) { isPlain = NO; break; }
+                    if (v.form == LocalValue) { for (Instruction *i in last.body) { if (![i.name isEqualToString:v.name] || i.name.length == 0) { continue; } if (![i.op isEqualToString:@"phi"] || v.offset > 0) { isPlain = NO; break; } for (UInteger y = 0; y < i.labels.count; y++) { if ([i.labels[y] isEqualToString:from.name]) { v = i.values[y]; break; } } break; } }
+                    [needed addObject:p]; [given addObject:v];
+                }
+                if (!isPlain) { continue; }
+                // what each is after the loop, by way of the loop's beginning or from there
+                MutableArray<Instruction *> *joined = [MutableArray array];
+                for (UInteger x = 0; x < needed.count; x++) {
+                    Instruction *p = needed[x]; Instruction *j = [Instruction op:@"phi" line:p.line]; j.type = p.type; j.name = [String stringWithFormat:@"%@~%@", p.name, from.name]; [j.values addObject:[Value local:p.name type:p.type]]; [j.labels addObject:head.name]; [j.values addObject:given[x]]; [j.labels addObject:from.name]; [joined addObject:j];
+                    for (UInteger k = 0; k < w.order.count; k++) {
+                        for (Instruction *i in [w block:k].body) { BOOL isPhi = [i.op isEqualToString:@"phi"]; for (UInteger y = 0; y < i.values.count; y++) { if (isPhi) { if (![w isReached:i.labels[y]]) { continue; } } UInteger at = isPhi ? [w place:i.labels[y]] : k; if ([w is:out above:at]) { i.values[y] = [Tidy swap:i.values[y] name:p.name to:j.name]; } } }
+                    }
+                }
+                for (Instruction *i in after.body) {
+                    if (![i.op isEqualToString:@"phi"]) { break; } Value *v = i.values[0]; for (UInteger x = 0; x < needed.count; x++) { if (v.form == LocalValue && [v.name isEqualToString:needed[x].name]) { v = given[x]; break; } } [i.values addObject:v]; [i.labels addObject:from.name];
+                }
+                [joined addObjectsFromArray:after.body]; after.body = joined; Instruction *jump = from.body.lastObject; jump.labels[0] = after.name;
+                for (Instruction *i in last.body) { if (![i.op isEqualToString:@"phi"]) { break; } for (UInteger y = 0; y < i.labels.count; y++) { if ([i.labels[y] isEqualToString:from.name]) { [i.labels removeObjectAtIndex:y]; [i.values removeObjectAtIndex:y]; break; } } }
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 - (BOOL)shorten
 {

@@ -1,0 +1,66 @@
+// A division of numbers with a point takes as long as ten other steps, and a root longer. Where a loop does one again and again with numbers that stay the same in
+// it, it is done once, right before the loop. LLVM does that with everything; the engines that run WebAssembly do not. Here only these two go, and what they need,
+// as each that goes takes a local for as long as the loop runs. Neither can stop a program, so it does not matter if the loop would not have come to it.
+
+#import "IR.wyv"
+#import "Flow.wyv"
+
+@interface Hoist
++ (void)run:(Function *)f;
+/// The blocks of the loop that begins with `head`
++ (MutableArray<BOOL> *)loop:(UInteger)head in:(Flow *)w;
++ (BOOL)isSlow:(Instruction *)i;
+/// May it be done early, and can it go together with one that is slow?
++ (BOOL)isPlain:(Instruction *)i;
+/// Is all that `i` needs known before the loop, or in `moved`?
++ (BOOL)is:(Instruction *)i freeOf:(Dictionary<String *, BOOL> *)inside but:(Dictionary<String *, BOOL> *)moved;
+@end
+
+@implementation Hoist
++ (MutableArray<BOOL> *)loop:(UInteger)head in:(Flow *)w
+{
+    MutableArray<BOOL> *is = [MutableArray array]; for (UInteger k = 0; k < w.order.count; k++) { [is addObject:k == head]; }
+    MutableArray<UInteger> *work = [MutableArray array]; for (UInteger p in w.ins[head].all) { if (p >= head) { [work addObject:p]; } }
+    while (work.count > 0) { UInteger k = work.lastObject; [work removeLastObject]; if (is[k]) { continue; } is[k] = YES; for (UInteger p in w.ins[k].all) { [work addObject:p]; } }
+    return is;
+}
++ (BOOL)isSlow:(Instruction *)i { return [i.op isEqualToString:@"fdiv"] || ([i.op isEqualToString:@"call"] && [i.how hasPrefix:@"llvm.sqrt."]); }
++ (BOOL)isPlain:(Instruction *)i
+{
+    if (i.name.length == 0 || (i.type.kind != DoubleKind && i.type.kind != FloatKind)) { return NO; }
+    return [Hoist isSlow:i] || [@[@"fadd", @"fsub", @"fmul", @"fneg", @"sitofp", @"uitofp", @"fpext", @"fptrunc"] containsObject:i.op];
+}
++ (BOOL)is:(Instruction *)i freeOf:(Dictionary<String *, BOOL> *)inside but:(Dictionary<String *, BOOL> *)moved
+{
+    for (Value *v in i.values) {
+        if (v.form == NumberValue) { continue; } if (v.form != LocalValue) { return NO; }
+        if (inside[v.name] && !moved[v.name]) { return NO; }
+    }
+    return YES;
+}
++ (void)run:(Function *)f
+{
+    Flow *w = [Flow of:f]; if (w.why.length > 0) { return; }
+    // from the innermost loop out: what left that one may leave the next one as well
+    for (UInteger h = w.order.count; h > 0; h--) {
+        UInteger head = h - 1; if (!w.isLoop[head]) { continue; }
+        UInteger ways = 0; UInteger before = 0; for (UInteger p in w.ins[head].all) { if (p < head) { ways += 1; before = p; } } if (ways != 1) { continue; }
+        MutableArray<BOOL> *in = [Hoist loop:head in:w]; MutableDictionary<String *, BOOL> *inside = [MutableDictionary dictionary]; BOOL any = NO;
+        for (UInteger k = head; k < w.order.count; k++) { if (!in[k]) { continue; } for (Instruction *i in [w block:k].body) { if (i.name.length > 0) { inside[i.name] = YES; } any = any || [Hoist isSlow:i]; } }
+        if (!any) { continue; }
+        // what could go, in an order where each stands behind what it needs
+        MutableArray<Instruction *> *all = [MutableArray array]; MutableDictionary<String *, BOOL> *moved = [MutableDictionary dictionary];
+        for (UInteger k = head; k < w.order.count; k++) { if (!in[k]) { continue; } for (Instruction *i in [w block:k].body) { if ([Hoist isPlain:i] && [Hoist is:i freeOf:inside but:moved]) { [all addObject:i]; moved[i.name] = YES; } } }
+        // of these, the slow ones and what they need
+        MutableDictionary<String *, BOOL> *goes = [MutableDictionary dictionary];
+        for (UInteger n = all.count; n > 0; n--) { Instruction *i = all[n - 1]; if (![Hoist isSlow:i] && !goes[i.name]) { continue; } goes[i.name] = YES; for (Value *v in i.values) { if (v.form == LocalValue && moved[v.name]) { goes[v.name] = YES; } } }
+        if (goes.count == 0) { continue; }
+        for (UInteger k = head; k < w.order.count; k++) {
+            if (!in[k]) { continue; } MutableArray<Instruction *> *stay = [MutableArray array]; Block *b = [w block:k];
+            for (Instruction *i in b.body) { if (i.name.length == 0 || !goes[i.name]) { [stay addObject:i]; } } if (stay.count < b.body.count) { b.body = stay; }
+        }
+        Block *to = [w block:before]; Instruction *end = to.body.lastObject; [to.body removeLastObject];
+        for (Instruction *i in all) { if (goes[i.name]) { [to.body addObject:i]; } } [to.body addObject:end];
+    }
+}
+@end
