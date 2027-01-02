@@ -17,17 +17,17 @@ jobs:
         with:
           node-version: 22
       - uses: bytecodealliance/actions/wasmtime/setup@v1
-      # This needs what comes with 0.9: until that is released, `develop` as of one commit, built with the last release
+      # `runtime/wyve.ll` goes with what comes after 0.9.5: until that is released, `develop` as of one commit, built with the last release
       - uses: actions/cache@v4
         id: built
         with:
           path: ~/wyve-built
-          key: wyvec-b4fa34f0b3e900590a1e99797e573087a7f83847
+          key: wyvec-0e6dac841d24cd607f7dda4da46853a7bb241b67
       - uses: actions/checkout@v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           repository: wyve-lang/wyve
-          ref: b4fa34f0b3e900590a1e99797e573087a7f83847
+          ref: 0e6dac841d24cd607f7dda4da46853a7bb241b67
           path: wyve
       - name: Build wyvec
         if: steps.built.outputs.cache-hit != 'true'
@@ -35,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/wyve" ~/wyve-built && cd "$RUNNER_TEMP/wyve"
-          gh release download v0.8.1 -R wyve-lang/wyve -p wyvec-linux-x86_64.tar.xz -p SHA256SUMS
+          gh release download v0.9.4 -R wyve-lang/wyve -p wyvec-linux-x86_64.tar.xz -p SHA256SUMS
           sha256sum --ignore-missing -c SHA256SUMS
           tar xJf wyvec-linux-x86_64.tar.xz
           W="$PWD/wyvec-linux-x86_64/wyvec"
