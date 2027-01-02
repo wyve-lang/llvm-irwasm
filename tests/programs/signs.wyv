@@ -1,0 +1,11 @@
+// A constant below 0 that is made wider, a comparison with a chosen number, a loop that asks two things, and a distance of none
+int main(void)
+{
+    const int table[] = {-1, 5, -7, 2147483647}; Int64 sum = 0; for (UInteger i = 0; i < 4; i++) { sum += (Int64)table[i] * (Int64)-3; }
+    BOOL goes = YES; int k = 0; for (; k < 2147483647 && goes; k++) { if (k * 3 > 1000) { goes = NO; } }
+    int left = 0; for (int i = 40; i > 0 && left < 900; i--) { left += i; }
+    MutableArray<Int64> *xs = [MutableArray array]; for (Int64 i = 0; i < 9; i++) { [xs addObject:i * i - 20]; } UInteger low = 0; UInteger high = 8; while (low < high) { Int64 t = xs[low]; xs[low] = xs[high]; xs[high] = t; low += 1; high -= 1; }
+    double x = -1.5; for (int i = 0; i < 5; i++) { x = 2 * x * 1.25 - (-0.5); }
+    Log(@"%lld %d %d %lld %lld %.6f %d", sum, k, left, xs[0], xs[8], x, goes ? 7 : 3);
+    return 0;
+}

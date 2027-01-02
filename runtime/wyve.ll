@@ -15,41 +15,71 @@ define {i64, i1} @wyve_wasi_llvm.umul.with.overflow.i64(i64 %a, i64 %b) alwaysin
   ret {i64, i1} %r
 }
 
-; where two differ, or `n`
+; where two differ, or `n`. The last eight bytes, or the last four, are looked at once more with what is in front of them, so that none are left over
 define i64 @irwasm_difference(ptr %a, ptr %b, i64 %n) {
   %m = trunc i64 %n to i32
-  br label %ask
-ask:
-  %i = phi i32 [ 0, %0 ], [ %i.next, %same ]
-  %to = add i32 %i, 8
-  %more = icmp ule i32 %to, %m
-  br i1 %more, label %eight, label %ones
+  %long = icmp uge i32 %m, 8
+  br i1 %long, label %start, label %short
+start:
+  %end8 = sub i32 %m, 8
+  br label %eight
 eight:
+  %i = phi i32 [ 0, %start ], [ %i.next, %same ]
   %pa = getelementptr i8, ptr %a, i32 %i
   %pb = getelementptr i8, ptr %b, i32 %i
   %x = load i64, ptr %pa, align 1
   %y = load i64, ptr %pb, align 1
   %d = xor i64 %x, %y
   %equal = icmp eq i64 %d, 0
-  br i1 %equal, label %same, label %found
+  br i1 %equal, label %on8, label %found
+on8:
+  %over = icmp uge i32 %i, %end8
+  br i1 %over, label %end, label %same
 same:
-  %i.next = add i32 %i, 8
-  br label %ask
+  %j = add i32 %i, 8
+  %i.next = call i32 @llvm.umin.i32(i32 %j, i32 %end8)
+  br label %eight
 found:
   %bit = call i64 @llvm.cttz.i64(i64 %d, i1 true)
   %byte = lshr i64 %bit, 3
   %base = zext i32 %i to i64
   %r = add i64 %base, %byte
   ret i64 %r
+short:
+  %some = icmp uge i32 %m, 4
+  br i1 %some, label %four, label %ones
+four:
+  %x1 = load i32, ptr %a, align 1
+  %y1 = load i32, ptr %b, align 1
+  %d1 = xor i32 %x1, %y1
+  %end4 = sub i32 %m, 4
+  %qa = getelementptr i8, ptr %a, i32 %end4
+  %qb = getelementptr i8, ptr %b, i32 %end4
+  %x2 = load i32, ptr %qa, align 1
+  %y2 = load i32, ptr %qb, align 1
+  %d2 = xor i32 %x2, %y2
+  %none = or i32 %d1, %d2
+  %alike = icmp eq i32 %none, 0
+  br i1 %alike, label %end, label %where
+where:
+  %first = icmp ne i32 %d1, 0
+  %dd = select i1 %first, i32 %d1, i32 %d2
+  %from = select i1 %first, i32 0, i32 %end4
+  %dz = zext i32 %dd to i64
+  %bit4 = call i64 @llvm.cttz.i64(i64 %dz, i1 true)
+  %byte4 = lshr i64 %bit4, 3
+  %base4 = zext i32 %from to i64
+  %r4 = add i64 %base4, %byte4
+  ret i64 %r4
 ones:
-  %k = phi i32 [ %i, %ask ], [ %k.next, %on ]
+  %k = phi i32 [ 0, %short ], [ %k.next, %on ]
   %left = icmp ult i32 %k, %m
   br i1 %left, label %one, label %end
 one:
-  %qa = getelementptr i8, ptr %a, i32 %k
-  %qb = getelementptr i8, ptr %b, i32 %k
-  %u = load i8, ptr %qa
-  %v = load i8, ptr %qb
+  %ra = getelementptr i8, ptr %a, i32 %k
+  %rb = getelementptr i8, ptr %b, i32 %k
+  %u = load i8, ptr %ra
+  %v = load i8, ptr %rb
   %eq = icmp eq i8 %u, %v
   br i1 %eq, label %on, label %here
 on:
@@ -61,6 +91,7 @@ here:
 end:
   ret i64 %n
 }
+declare i32 @llvm.umin.i32(i32, i32)
 define i64 @Wyve$Bytes_differenceOf_and_count_(ptr %a, ptr %b, i64 %n) {
   %r = call i64 @irwasm_difference(ptr %a, ptr %b, i64 %n)
   ret i64 %r
