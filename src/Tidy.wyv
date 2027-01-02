@@ -403,7 +403,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
         }
         return none;
     }
-    if (i.values.count != 2 || ![@[@"and", @"lshr", @"ashr", @"urem", @"udiv", @"srem", @"sdiv", @"add", @"sub", @"mul", @"shl"] containsObject:op]) { return none; }
+    if (i.values.count != 2 || ![@[@"and", @"lshr", @"ashr", @"urem", @"udiv", @"srem", @"sdiv", @"add", @"sub", @"mul", @"shl", @"or", @"xor"] containsObject:op]) { return none; }
     Span a = [self span:i.values[0] depth:depth]; Span b = [self span:i.values[1] depth:depth]; BOOL isA = a.hasLow && a.hasHigh; BOOL isB = b.hasLow && b.hasHigh; BOOL plusA = isA && a.low >= 0; BOOL plusB = isB && b.low >= 0;
     Int64 most = k == LongKind ? 4611686018427387904 : (Int64)([Tidy mask:k] / 2); BOOL isNumber = i.values[1].form == NumberValue && plusB; Int64 n = b.low;
     if ([op isEqualToString:@"and"]) { if (plusA && plusB) { return [Tidy from:0 to:MIN(a.high, b.high)]; } if (plusB) { return [Tidy from:0 to:b.high]; } if (plusA) { return [Tidy from:0 to:a.high]; } return none; }
@@ -418,6 +418,10 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     Int64 half = 2305843009213693952; if (a.low < -half || a.high > half || b.low < -half || b.high > half) { return none; }
     if ([op isEqualToString:@"add"] || [op isEqualToString:@"sub"]) {
         BOOL adds = [op isEqualToString:@"add"]; Int64 low = adds ? a.low + b.low : a.low - b.high; Int64 high = adds ? a.high + b.high : a.high - b.low; if (low < -most || high > most) { return none; } return [Tidy from:low to:high];
+    }
+    if (([op isEqualToString:@"or"] || [op isEqualToString:@"xor"]) && (k == LongKind || k == IntKind)) {
+        // no bit above the highest one of the two
+        if (!plusA || !plusB) { return none; } Int64 all = 0; while (all < a.high || all < b.high) { all = all * 2 + 1; } return [Tidy from:0 to:all];
     }
     Int64 small = 2147483648;
     if ([op isEqualToString:@"mul"] && plusA && plusB && a.high < small && b.high < small) { if (a.high * b.high > most) { return none; } return [Tidy from:a.low * b.low to:a.high * b.high]; }
