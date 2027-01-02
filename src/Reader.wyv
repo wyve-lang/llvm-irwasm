@@ -208,6 +208,14 @@
         [self expect:'(']; Value *v = [self typed]; if (![self takeWord:@"to"]) { [self wrong:@"`to` is expected here"]; } [self type]; [self expect:')'];
         if (v.form != NumberValue) { [self wrong:@"only a number can be an address here"]; } return [Value number:v.number & 0xffffffff kind:PointerKind];
     }
+    // `ptrtoint (ptr getelementptr (T, ptr null, i64 n) to i64)` is how long `n` of a type are
+    if (w.sort == 'w' && [w.text isEqualToString:@"ptrtoint"] && (t.kind == LongKind || t.kind == IntKind)) {
+        [self expect:'(']; [self type]; if (![self takeWord:@"getelementptr"]) { [self wrong:@"only the length of a type can be a number here"]; return [Value number:0 kind:t.kind]; }
+        [self advice]; [self expect:'(']; Type *of = [self type]; [self expect:',']; Value *from = [self typed]; [self expect:',']; Value *n = [self typed]; [self expect:')'];
+        if (![self takeWord:@"to"]) { [self wrong:@"`to` is expected here"]; } [self type]; [self expect:')'];
+        if (from.form != NumberValue || from.number != 0 || n.form != NumberValue || n.number > 1048576) { [self wrong:@"only the length of a type can be a number here"]; return [Value number:0 kind:t.kind]; }
+        return [Value number:(UInt64)[of size] * n.number kind:t.kind];
+    }
     return [self constant:w.text of:t];
 }
 /// What is stored, if that is a vector: one of nothing but zeroes is as many numbers of 64 bits
