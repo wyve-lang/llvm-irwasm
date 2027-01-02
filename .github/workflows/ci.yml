@@ -22,12 +22,12 @@ jobs:
         id: built
         with:
           path: ~/wyve-built
-          key: wyvec-0e6dac841d24cd607f7dda4da46853a7bb241b67
+          key: wyvec-9d15110a5d6e474a5f46f8894e8df494f170493c
       - uses: actions/checkout@v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           repository: wyve-lang/wyve
-          ref: 0e6dac841d24cd607f7dda4da46853a7bb241b67
+          ref: 9d15110a5d6e474a5f46f8894e8df494f170493c
           path: wyve
       - name: Build wyvec
         if: steps.built.outputs.cache-hit != 'true'
