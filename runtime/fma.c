@@ -44,6 +44,8 @@ double irwasm_fma(double a,double b,double c){
     double p=a*b,k=134217729*a,l=134217729*b,ah=k-(k-a),bh=l-(l-b),al=a-ah,bl=b-bh,e=((ah*bh-p)+ah*bl+al*bh)+al*bl;
     double t=p+c,v=t-p,f=((p-(t-v))+(c-v))+e,x=t+f*(1+0x1p-51),y=t+f*(1-0x1p-51);
     if(x==y) return x;
+    // what is left after the product and `c` cancel is what the product lost, exactly: `sin` and `cos` ask for that each time
+    if(t==0) return t+e;
   }
   return irwasm_fma_slow(a,b,c);
 }

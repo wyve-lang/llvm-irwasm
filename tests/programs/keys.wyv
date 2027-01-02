@@ -1,0 +1,23 @@
+int main(void)
+{
+    // additions, questions and removals at random, with keys that lie close, far apart, by steps of a power of 2, and below 0; also of 32 bits
+    UInt64 s = 88172645463325252; UInt64 sum = 0;
+    for (int kind = 0; kind < 6; kind++) {
+        for (int size = 10; size <= 10000; size *= 10) {
+            MutableSet<Int64> *set = [MutableSet set]; MutableDictionary<Int64, int> *d = [MutableDictionary dictionary]; MutableSet<int> *small = [MutableSet set];
+            for (int i = 0; i < size * 4; i++) {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17; Int64 k = (Int64)(s % (UInt64)size);
+                if (kind == 1) { k = k * 4096; } else if (kind == 2) { k = k * 4294967296; } else if (kind == 3) { k = -k; } else if (kind == 4) { k = k * 1048583 - 5; } else if (kind == 5) { k = k * 65536 + (k % 3); }
+                int what = (int)((s >> 40) % 8);
+                if (what < 4) { [set addObject:k]; d[k] = i; [small addObject:(int)(k % 2147483647)]; }
+                else if (what < 6) { [set removeObject:k]; [d removeObjectForKey:k]; [small removeObject:(int)(k % 2147483647)]; }
+                else { if ([set containsObject:k]) { sum += 3; } if (d[k] > 0) { sum += (UInt64)d[k]; } if ([small containsObject:(int)(k % 2147483647)]) { sum += 7; } }
+                if ([set containsObject:k] != [d containsKey:k]) { Log(@"they differ at %lld", k); return 1; }
+            }
+            Int64 x = 0; for (Int64 k in set) { x ^= k * 31 + 7 * (Int64)(k & 1023); } Int64 y = 0; for (Int64 k in d) { y ^= k * 31 + 7 * (Int64)(k & 1023); }
+            if (x != y) { Log(@"what is in them differs"); return 1; }
+            Log(@"%d %d %zu %zu %zu %lld %llu", kind, size, set.count, d.count, small.count, x, sum);
+        }
+    }
+    return 0;
+}

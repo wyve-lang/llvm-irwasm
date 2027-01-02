@@ -1,0 +1,13 @@
+// What grows from 0 in a loop is known to be 0 or more, and the checks of what is worked out with it can go. They have to stay where that is not so.
+int main(void)
+{
+    Int64 from = ProcessInfo.arguments[1].integerValue; Int64 most = ProcessInfo.arguments[2].integerValue; Int64 x = 0;
+    for (Int64 r = 0; r < 3; r++) { for (Int64 k = 0; k < 4000; k++) { x ^= (k * 7 + r) % 4000; } }
+    for (Int64 k = from; k < 5; k++) { x ^= k * 7; }
+    for (Int64 k = from; k < 5; k += 3) { x ^= (k & 1023) + (k >> 40); }
+    Int64 big = most * 1000000000; for (Int64 k = big; k > big - 3; k--) { x ^= k * 4; }
+    MutableArray<int> *a = [MutableArray array]; for (int i = 0; i < 50; i++) { [a addObject:i]; }
+    UInteger last = a.count - 1; for (UInteger i = 0; i < a.count; i++) { x += a[last - i] * a[last - (last - i)]; }
+    Log(@"%lld", x);
+    return 0;
+}
