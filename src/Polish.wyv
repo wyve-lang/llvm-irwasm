@@ -42,6 +42,10 @@
         if (op >= 2 && op <= 4) { i += 1; } else if (op == 0x0c || op == 0x0d || op == 0x10 || (op >= 0x20 && op <= 0x24) || op == 0x41 || op == 0x42) { numbers = 1; }
         else if (op >= 0x28 && op <= 0x3e) { numbers = 2; } else if (op == 0x3f || op == 0x40) { i += 1; } else if (op == 0x43) { i += 4; } else if (op == 0x44) { i += 8; }
         else if (op == 0xfc) { Byte sub = self.code[i]; i += sub == 10 ? 3 : sub == 11 ? 2 : 1; }
+        else if (op == 0xfd) {
+            UInteger sub = 0; UInteger by = 1; while (self.code[i] >= 128) { sub += (UInteger)(self.code[i] & 127) * by; by = by * 128; i += 1; } sub += (UInteger)self.code[i] * by; i += 1;
+            if (sub < 12) { numbers = 2; } else if (sub < 14) { i += 16; } else if (sub > 20 && sub < 35) { i += 1; }
+        }
         while (numbers > 0) { while (self.code[i] >= 128) { i += 1; } i += 1; numbers -= 1; }
         UInteger k = self.starts.count; [self.starts addObject:from]; [self.lengths addObject:i - from]; [self.isGone addObject:NO]; [self.endOf addObject:0];
         if (op >= 2 && op <= 4) { [open addObject:k]; }

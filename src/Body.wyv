@@ -122,7 +122,7 @@
 
 @implementation Body
 + (Array<String *> *)math { return @[@"add", @"sub", @"mul", @"udiv", @"sdiv", @"urem", @"srem", @"and", @"or", @"xor", @"shl", @"lshr", @"ashr", @"fadd", @"fsub", @"fmul", @"fdiv"]; }
-+ (UInt64)typeOf:(Kind)k { return k == LongKind ? 0x7e : k == FloatKind ? 0x7d : k == DoubleKind ? 0x7c : 0x7f; }
++ (UInt64)typeOf:(Kind)k { return k == LongKind ? 0x7e : k == FloatKind ? 0x7d : k == DoubleKind ? 0x7c : k == VectorKind ? 0x7b : 0x7f; }
 + (Body *)of:(Function *)f in:(Module *)m needs:(Needs *)needs
 {
     Body *b = [[Body alloc] init]; b.module = m; b.function = f; b.needs = needs; b.out = [[Bytes alloc] init]; b.flow = [Flow of:f];
@@ -231,7 +231,7 @@
     [self.once removeAllObjects]; for (UInteger n = 0; n < self.given + self.kinds.count; n++) { [self.once addObject:n < self.usedTimes.count ? self.usedTimes[n] == 2 && n >= self.given : NO]; }
     [self.numbers removeAllObjects]; for (UInteger n = 0; n < self.given + self.kinds.count; n++) { [self.numbers addObject:n]; }
     UInteger next = self.given; self.rows = [[Bytes alloc] init]; self.rowCount = 0; while (self.usedTimes.count < self.numbers.count) { [self.usedTimes addObject:0]; }
-    for (Kind type in @[IntKind, LongKind, FloatKind, DoubleKind]) {
+    for (Kind type in @[IntKind, LongKind, FloatKind, DoubleKind, VectorKind]) {
         MutableArray<UInteger> *of = [MutableArray array]; for (UInteger n = 0; n < self.kinds.count; n++) { if ([Body typeOf:self.kinds[n]] == [Body typeOf:type] && self.usedTimes[self.given + n] > 0) { [of addObject:self.given + n]; } }
         if (of.count == 0) { continue; }
         self.rowCount += 1; [self.rows count:of.count]; [self.rows byte:[Body typeOf:type]]; UInteger from = next;
@@ -254,6 +254,7 @@
 {
     if (k == LongKind) { [self.out byte:0x42]; [self.out whole:n >= 9223372036854775808 ? -(Int64)(~n) - 1 : (Int64)n]; return; }
     if (k == FloatKind) { [self.out byte:0x43]; [self.out plain:n bytes:4]; return; }
+    if (k == VectorKind) { [self.out byte:0xfd]; [self.out byte:12]; [self.out plain:n bytes:8]; [self.out plain:0 bytes:8]; return; }
     if (k == DoubleKind) { [self.out byte:0x44]; [self.out plain:n bytes:8]; return; }
     [self.out byte:0x41]; [self.out whole:n >= 2147483648 ? (Int64)n - 4294967296 : (Int64)n];
 }
@@ -330,11 +331,13 @@
 }
 - (void)load:(Kind)k extra:(UInt64)extra
 {
+    if (k == VectorKind) { [self.out byte:0xfd]; [self.out byte:0]; [self.out count:0]; [self.out count:extra]; return; }
     UInt64 op = k == LongKind ? 0x29 : k == FloatKind ? 0x2a : k == DoubleKind ? 0x2b : k == BitKind || k == ByteKind ? 0x2d : k == ShortKind ? 0x2f : 0x28;
     [self.out byte:op]; [self.out count:0]; [self.out count:extra];
 }
 - (void)store:(Kind)k extra:(UInt64)extra
 {
+    if (k == VectorKind) { [self.out byte:0xfd]; [self.out byte:11]; [self.out count:0]; [self.out count:extra]; return; }
     UInt64 op = k == LongKind ? 0x37 : k == FloatKind ? 0x38 : k == DoubleKind ? 0x39 : k == BitKind || k == ByteKind ? 0x3a : k == ShortKind ? 0x3b : 0x36;
     [self.out byte:op]; [self.out count:0]; [self.out count:extra];
 }
@@ -412,6 +415,12 @@
     if ([op isEqualToString:@"load"]) {
         Value *p = i.values[0]; if (p.form == LocalValue) { UInteger s = self.slotOf[p.name]; if (s > 0) { [self get:s - 1]; return; } }
         [self address:p]; [self load:i.type.kind extra:self.extra]; return;
+    }
+    if ([op isEqualToString:@"simd"]) {
+        // behind its name are the lanes, or a constant in four pieces
+        for (Value *v in i.values) { [self push:v]; } [self.out byte:0xfd]; [self.out count:(UInt64)i.place]; Array<String *> *words = [i.how componentsSeparatedByString:@" "];
+        for (UInteger n = 1; n < words.count; n++) { if (i.place == 12) { [self.out plain:(UInt64)words[n].longLongValue bytes:4]; } else { [self.out byte:(UInt64)words[n].longLongValue]; } }
+        return;
     }
     if ([op isEqualToString:@"getelementptr"]) { [self path:i]; if (self.extra > 0) { [self number:self.extra kind:PointerKind]; [self.out byte:0x6a]; self.extra = 0; } return; }
     if ([op isEqualToString:@"icmp"]) { [self compare:i]; return; }
@@ -512,10 +521,15 @@
         [self get:t]; [self number:isLong ? 32 : 16 kind:k]; [self.out byte:isLong ? 0x89 : 0x77]; [self keep:i]; return YES;
     }
     if ([name hasPrefix:@"llvm.copysign."]) { [self push:v[0]]; [self push:v[1]]; [self.out byte:k == DoubleKind ? 0xa6 : 0x98]; [self keep:i]; return YES; }
+    if ([name hasPrefix:@"llvm.abs."]) {
+        // with all bits turned and 1 more where it is less than 0
+        UInteger t = [self spare:isLong ? LongKind : IntKind not:0]; Kind in = isLong ? LongKind : IntKind; [self push:v[0]]; [self signed:k]; [self set:t]; [self get:t]; [self get:t]; [self number:isLong ? 63 : 31 kind:in]; [self.out byte:isLong ? 0x87 : 0x75];
+        [self.out byte:isLong ? 0x85 : 0x73]; [self get:t]; [self number:isLong ? 63 : 31 kind:in]; [self.out byte:isLong ? 0x87 : 0x75]; [self.out byte:isLong ? 0x7d : 0x6b]; [self cut:k]; [self keep:i]; return YES;
+    }
     Array<String *> *sides = @[@"llvm.smin.", @"llvm.smax.", @"llvm.umin.", @"llvm.umax."]; Array<UInt64> *asks = @[0x48, 0x4a, 0x49, 0x4b];
     for (UInteger n = 0; n < sides.count; n++) {
-        if (![name hasPrefix:sides[n]] || (k != LongKind && k != IntKind)) { continue; }
-        for (int t = 0; t < 2; t++) { [self push:v[0]]; [self push:v[1]]; } [self.out byte:asks[n] + (isLong ? 0x0b : 0)]; [self.out byte:0x1b]; [self keep:i]; return YES;
+        if (![name hasPrefix:sides[n]] || k == PointerKind) { continue; }
+        for (int t = 0; t < 2; t++) { for (UInteger m = 0; m < 2; m++) { [self push:v[m]]; if (t == 1 && n < 2) { [self signed:k]; } } } [self.out byte:asks[n] + (isLong ? 0x0b : 0)]; [self.out byte:0x1b]; [self keep:i]; return YES;
     }
     return NO;
 }

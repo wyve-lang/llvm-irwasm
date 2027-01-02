@@ -1,10 +1,11 @@
-// What a text of LLVM IR says: types, values, instructions, blocks, functions. Only what compilers write for a machine whose addresses have 32 bits, and no vectors.
+// What a text of LLVM IR says: types, values, instructions, blocks, functions. Only what compilers write for a machine whose addresses have 32 bits. Vectors of any length
+// are only there until `Vectors` has made them those of 128 bits that WebAssembly has.
 
-typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKind, DoubleKind, PointerKind, StructKind, RowKind } Kind;
+typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKind, DoubleKind, PointerKind, StructKind, RowKind, VectorKind, ManyKind } Kind;
 
 @interface Type : Object
 @property Kind kind;
-/// Of a row: how many
+/// Of a row, and of a vector as it is read: how many
 @property UInteger count;
 /// The fields of a struct, or the one thing that a row is made of
 @property (strong) MutableArray<Type *> *parts;
@@ -24,6 +25,8 @@ typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKin
         case IntKind: case FloatKind: case PointerKind: return 4;
         case LongKind: case DoubleKind: return 8;
         case RowKind: return [self.parts[0] alignment];
+        case VectorKind: return 16;
+        case ManyKind: return [self size];
         case StructKind: { UInteger most = 1; for (Type *p in self.parts) { UInteger a = [p alignment]; most = MAX(most, a); } return most; }
     }
 }
@@ -36,6 +39,8 @@ typedef enum { NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKin
         case IntKind: case FloatKind: case PointerKind: return 4;
         case LongKind: case DoubleKind: return 8;
         case RowKind: return self.count * [self.parts[0] size];
+        case VectorKind: return 16;
+        case ManyKind: return self.parts[0].kind == BitKind ? (self.count + 7) / 8 : self.count * [self.parts[0] size];
         case StructKind: return [self start:self.parts.count];
     }
 }
@@ -69,6 +74,8 @@ typedef enum { LocalValue, NumberValue, GlobalValue, NothingValue, StructValue }
 /// Of an address: how many bytes behind what `name` says
 @property UInt64 offset;
 @property (strong) MutableArray<Value *> *parts;
+/// It can be anything
+@property BOOL isAny;
 /// The same, further on by `n` bytes
 - (Value *)plus:(UInt64)n;
 + (Value *)of:(Form)form type:(Type *)type;

@@ -1,6 +1,7 @@
 // Reads the text of LLVM IR, line by line. What it does not know it says, with the line: nothing is left out in silence but what is only advice to LLVM.
 
 #import "IR.wyv"
+#import "Vectors.wyv"
 
 /// `sort`: `%` a local name, `@` a global one, `c` the bytes of a text, `!` what is said beside the program, `.` a sign, and `w` a word or a number
 @interface Word : Struct
@@ -25,6 +26,7 @@
 @property UInteger at;
 @property (strong) MutableArray<Type *> *named;
 @property (strong) MutableDictionary<String *, UInteger> *namedAt;
+@property (strong) Vectors *vectors;
 - (instancetype)init;
 /// Reads all of it into `module`. What is wrong is in `module.why`.
 - (void)read:(String *)text;
@@ -51,6 +53,8 @@
 - (Value *)value:(Type *)t;
 - (Value *)typed;
 - (Value *)zeroes;
+/// What a comparison of these gives
+- (Type *)bitsFor:(Type *)t;
 - (Value *)constant:(String *)w of:(Type *)t;
 - (void)global:(String *)name;
 - (void)bytes:(Value *)v into:(MutableArray<Byte> *)out;
@@ -63,7 +67,7 @@
 @implementation Reader
 - (instancetype)init
 {
-    self.module = [[Module alloc] init]; self.words = [MutableArray array]; self.lines = [MutableArray array]; self.named = [MutableArray array]; self.namedAt = [MutableDictionary dictionary];
+    self.module = [[Module alloc] init]; self.words = [MutableArray array]; self.lines = [MutableArray array]; self.named = [MutableArray array]; self.namedAt = [MutableDictionary dictionary]; self.vectors = [[Vectors alloc] init];
     return self;
 }
 - (void)wrong:(String *)why { [self.module wrong:why line:self.line + 1]; }
@@ -112,12 +116,18 @@
         if (![self takeWord:@"x"]) { [self wrong:@"a row is `[n x type]`"]; }
         [t.parts addObject:[self type]]; [self expect:']']; return t;
     }
+    if (w.sort == '.' && w.text[0] == '<') {
+        Type *t = [Type plain:ManyKind]; Result<Integer> *n = [[self next].text parseInteger]; t.count = (UInteger)[n valueOr:0];
+        if (![self takeWord:@"x"] || t.count == 0) { [self wrong:@"a vector is `<n x type>`"]; }
+        [t.parts addObject:[self type]]; [self expect:'>']; Kind k = t.parts[0].kind; BOOL isPlain = k != NoKind && k != StructKind && k != RowKind && k != ManyKind; UInteger two = 1; while (two < t.count) { two = two * 2; }
+        if (!isPlain || two != t.count) { [self wrong:@"a vector like this is not supported"]; } return t;
+    }
     Array<String *> *names = @[@"void", @"i1", @"i8", @"i16", @"i32", @"i64", @"float", @"double", @"ptr"];
     Array<Kind> *kinds = @[NoKind, BitKind, ByteKind, ShortKind, IntKind, LongKind, FloatKind, DoubleKind, PointerKind];
     if (w.sort == 'w') { for (UInteger i = 0; i < names.count; i++) { if ([names[i] isEqualToString:w.text]) { return [Type plain:kinds[i]]; } } }
     // only moved from one place to another, so it can be two halves
     if ([w.text isEqualToString:@"i128"]) { Type *t = [Type plain:StructKind]; [t.parts addObject:[Type plain:LongKind]]; [t.parts addObject:[Type plain:LongKind]]; return t; }
-    [self wrong:w.text.length > 0 && w.text[0] == '<' ? @"vectors are not supported yet" : [String stringWithFormat:@"the type `%@` is not supported", w.text]];
+    [self wrong:[String stringWithFormat:@"the type `%@` is not supported", w.text]];
     return [Type plain:NoKind];
 }
 - (void)advice
@@ -143,7 +153,7 @@
     Value *v = [Value of:NumberValue type:t]; BOOL isPointed = t.kind == FloatKind || t.kind == DoubleKind;
     if ([w isEqualToString:@"true"]) { v.number = 1; return v; }
     if ([w isEqualToString:@"false"] || [w isEqualToString:@"null"]) { return v; }
-    if ([@[@"undef", @"poison", @"zeroinitializer", @"none"] containsObject:w]) { if (t.kind == StructKind || t.kind == RowKind) { v.form = NothingValue; } return v; }
+    if ([@[@"undef", @"poison", @"zeroinitializer", @"none"] containsObject:w]) { if (t.kind == StructKind || t.kind == RowKind || t.kind == ManyKind) { v.form = NothingValue; } v.isAny = [w isEqualToString:@"undef"] || [w isEqualToString:@"poison"]; return v; }
     if (isPointed) {
         // the bits are always those of a `double`
         UInt64 bits = 0;
@@ -167,8 +177,11 @@
     [self advice]; Word w = [self next];
     if (w.sort == '%') { return [Value local:w.text type:t]; }
     if (w.sort == '@') { Value *v = [Value of:GlobalValue type:t]; v.name = w.text; return v; }
-    if (w.sort == '.' && (w.text[0] == '{' || w.text[0] == '[')) {
-        Value *v = [Value of:StructValue type:t]; Byte end = w.text[0] == '{' ? '}' : ']';
+    if (w.sort == 'w' && [w.text isEqualToString:@"splat"] && t.kind == ManyKind) {
+        [self expect:'(']; Value *one = [self typed]; [self expect:')']; Value *v = [Value of:StructValue type:t]; for (UInteger n = 0; n < t.count; n++) { [v.parts addObject:one]; } return v;
+    }
+    if (w.sort == '.' && (w.text[0] == '{' || w.text[0] == '[' || w.text[0] == '<')) {
+        Value *v = [Value of:StructValue type:t]; Byte end = w.text[0] == '{' ? '}' : w.text[0] == '<' ? '>' : ']';
         while (![self isSign:end] && ![self failed]) { [v.parts addObject:[self typed]]; if (![self take:',']) { break; } }
         [self expect:end]; return v;
     }
@@ -188,13 +201,14 @@
     }
     return [self constant:w.text of:t];
 }
-/// A vector of which nothing but zeroes are stored: as many numbers of 64 bits
+/// What is stored, if that is a vector: one of nothing but zeroes is as many numbers of 64 bits
+- (Type *)bitsFor:(Type *)t { if (t.kind != ManyKind) { return [Type plain:BitKind]; } Type *b = [Type plain:ManyKind]; b.count = t.count; [b.parts addObject:[Type plain:BitKind]]; return b; }
 - (Value *)zeroes
 {
-    [self expect:'<']; Result<Integer> *n = [[self next].text parseInteger]; if (!n.ok || ![self takeWord:@"x"]) { [self wrong:@"vectors are not supported yet"]; return [Value number:0 kind:NoKind]; }
-    Type *of = [self type]; [self expect:'>']; UInteger size = (UInteger)n.value * [of size]; BOOL isZero = [self takeWord:@"zeroinitializer"];
+    Type *many = [self type]; UInteger size = [many size]; if (![self isWord:@"zeroinitializer"] || size % 8 != 0 || size > 64) { return [self value:many]; }
+    [self next];
     Type *t = [Type plain:StructKind]; for (UInteger k = 0; k < size / 8; k++) { [t.parts addObject:[Type plain:LongKind]]; }
-    if (!isZero || size % 8 != 0 || size == 0 || size > 64) { [self wrong:@"vectors are not supported yet"]; } return [Value of:NothingValue type:t];
+    return [Value of:NothingValue type:t];
 }
 - (Value *)typed { [self advice]; Type *t = [self type]; return [self value:t]; }
 
@@ -281,7 +295,7 @@
     if ([op isEqualToString:@"load"]) { [self takeWord:@"atomic"]; [self advice]; i.type = [self type]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
     if ([op isEqualToString:@"store"]) { [self takeWord:@"atomic"]; [self advice]; Value *v = [self isSign:'<'] ? [self zeroes] : [self typed]; i.type = v.type; [i.values addObject:v]; [self expect:',']; [i.values addObject:[self typed]]; return i; }
     if ([op isEqualToString:@"icmp"] || [op isEqualToString:@"fcmp"]) {
-        i.how = [self next].text; Value *a = [self typed]; [self expect:',']; [i.values addObject:a]; [i.values addObject:[self value:a.type]]; i.type = [Type plain:BitKind]; return i;
+        i.how = [self next].text; Value *a = [self typed]; [self expect:',']; [i.values addObject:a]; [i.values addObject:[self value:a.type]]; i.type = [self bitsFor:a.type]; return i;
     }
     if ([op isEqualToString:@"phi"]) {
         i.type = [self type];
@@ -289,6 +303,11 @@
         return i;
     }
     if ([op isEqualToString:@"select"]) { Value *c = [self typed]; [self expect:',']; Value *a = [self typed]; [self expect:',']; Value *b = [self typed]; [i.values addObject:c]; [i.values addObject:a]; [i.values addObject:b]; i.type = a.type; return i; }
+    if ([op isEqualToString:@"extractelement"]) { Value *v = [self typed]; [self expect:',']; [i.values addObject:v]; [i.values addObject:[self typed]]; i.type = v.type.parts[0]; return i; }
+    if ([op isEqualToString:@"insertelement"] || [op isEqualToString:@"shufflevector"]) {
+        for (UInteger n = 0; n < 3; n++) { if (n > 0) { [self expect:',']; } [i.values addObject:[self typed]]; } i.type = i.values[0].type; if ([op isEqualToString:@"insertelement"]) { return i; }
+        Type *t = [Type plain:ManyKind]; t.count = i.values[2].type.count; [t.parts addObject:i.type.parts[0]]; i.type = t; return i;
+    }
     if ([op isEqualToString:@"getelementptr"]) { for (Word each in self.words) { if (each.sort == 'w' && [each.text isEqualToString:@"inbounds"]) { i.isWithin = YES; break; } } i.type = [self type]; while ([self take:',']) { if ([self word].sort == '!') { break; } [i.values addObject:[self typed]]; } return i; }
     if ([op isEqualToString:@"extractvalue"] || [op isEqualToString:@"insertvalue"]) {
         Value *v = [self typed]; [i.values addObject:v]; [self expect:',']; BOOL puts = [op isEqualToString:@"insertvalue"]; if (puts) { [i.values addObject:[self typed]]; [self expect:',']; }
@@ -374,8 +393,8 @@
     while (n < self.lines.count && ![self failed]) {
         String *l = self.lines[n];
         if ([l hasPrefix:@"@"]) { [self words:n]; [self global:[self next].text]; }
-        else if ([l hasPrefix:@"declare "]) { [self words:n]; self.at = 1; if (![l containsString:@"@llvm."]) { [self.module add:[self head:NO]]; } }
-        else if ([l hasPrefix:@"define "]) { [self words:n]; self.at = 1; Function *f = [self head:YES]; UInteger begins = n; if (![self failed]) { [self bodyOf:f]; } [self compare:f at:begins]; [self.module add:f]; n = self.line;
+        else if ([l hasPrefix:@"declare "]) { [self words:n]; self.at = 1; if (![l containsString:@"@llvm."]) { Function *f = [self head:NO]; if ([Vectors isIn:f]) { [self.vectors head:f]; } [self.module add:f]; } }
+        else if ([l hasPrefix:@"define "]) { [self words:n]; self.at = 1; Function *f = [self head:YES]; UInteger begins = n; if (![self failed]) { [self bodyOf:f]; } if (![self failed] && [Vectors isIn:f]) { [self.vectors run:f]; if (self.vectors.why.length > 0) { [self.module wrong:self.vectors.why line:0]; } } [self compare:f at:begins]; [self.module add:f]; n = self.line;
             if ([self failed]) { f.why = self.module.why; self.module.why = @""; while (n < self.lines.count && ![self.lines[n] hasPrefix:@"}"]) { n += 1; } }
         }
         else if ([l hasPrefix:@"; stands in for "]) { [self standsIn:l]; }

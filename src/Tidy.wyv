@@ -666,7 +666,7 @@ typedef struct { BOOL hasLow; BOOL hasHigh; BOOL isSame; Int64 low; Int64 high; 
     if (a.form == LocalValue && b.form == LocalValue && a.offset == b.offset && [a.name isEqualToString:b.name]) {
         if ([i.op isEqualToString:@"icmp"]) { return [Value number:[@[@"eq", @"ule", @"uge", @"sle", @"sge"] containsObject:i.how] ? 1 : 0 kind:BitKind]; }
         if ([@[@"sub", @"xor"] containsObject:i.op]) { return [Value number:0 kind:k]; } if ([@[@"and", @"or"] containsObject:i.op]) { return a; }
-    } if (k == FloatKind || k == DoubleKind || k == PointerKind || k == StructKind) { return nil; }
+    } if (k == FloatKind || k == DoubleKind || k == PointerKind || k == StructKind || k == VectorKind) { return nil; }
     BOOL isA = a.form == NumberValue; BOOL isB = b.form == NumberValue; UInt64 m = [Tidy mask:k]; String *op = i.op;
     if ([op isEqualToString:@"sub"]) { Instruction *sum = [self maker:a]; if (sum) { if ([sum.op isEqualToString:@"add"]) { for (UInteger n = 0; n < 2; n++) { Value *s = sum.values[n]; if (s.form == LocalValue && b.form == LocalValue && [s.name isEqualToString:b.name]) { return sum.values[1 - n]; } } } } }
     if ([op isEqualToString:@"icmp"]) {

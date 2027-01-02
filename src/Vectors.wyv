@@ -1,0 +1,613 @@
+// Vectors of any length, as what WebAssembly has: 128 bits at a time. Right after a function was read, each of its vectors becomes as many of those as it needs,
+// and each instruction on vectors some of the kind `simd`, which say what they do by the name that WebAssembly has for it. What comes later knows nothing of
+// other vectors. What WebAssembly cannot do with a vector is done number by number.
+//
+// One shorter than 16 bytes lies at the lower end, and what is above it can be anything. A vector of bits, as a comparison gives it, has lanes as wide as what was
+// compared, of which all bits are the same.
+
+#import "IR.wyv"
+
+/// A vector in parts of 16 bytes, each lane `width` bytes wide
+@interface Lanes : Object
+@property UInteger width;
+@property UInteger count;
+@property (strong) MutableArray<Value *> *parts;
++ (Lanes *)count:(UInteger)count width:(UInteger)width;
+/// How many parts that many bytes take
++ (UInteger)parts:(UInteger)size;
+@end
+@implementation Lanes
++ (Lanes *)count:(UInteger)count width:(UInteger)width { Lanes *l = [[Lanes alloc] init]; l.count = count; l.width = width; l.parts = [MutableArray array]; return l; }
++ (UInteger)parts:(UInteger)size { return size <= 16 ? 1 : (size + 15) / 16; }
+@end
+
+@interface Vectors : Object
+@property (strong) Function *function;
+@property (copy) String *why;
+/// What makes each value: its place in `all`, and 1
+@property (strong) MutableArray<Instruction *> *all;
+@property (strong) MutableDictionary<String *, UInteger> *madeAt;
+/// Of vectors of bits: how wide their lanes are
+@property (strong) MutableDictionary<String *, UInteger> *widths;
+/// The numbers of the instructions, by their names
+@property (strong) MutableDictionary<String *, UInteger> *numbers;
+/// What the block becomes that is looked at
+@property (strong) MutableArray<Instruction *> *out;
+@property UInteger line;
+@property UInteger made;
+- (instancetype)init;
+/// Is there a vector in what `f` takes, gives or does?
++ (BOOL)isIn:(Function *)f;
+/// Only the parameters, and what it gives
+- (void)head:(Function *)f;
+/// What is wrong is in `why`
+- (void)run:(Function *)f;
+
+- (void)wrong:(String *)why;
+- (BOOL)isMany:(Type *)t;
+- (Type *)part;
+- (UInteger)widthOf:(Value *)v depth:(int)depth;
+- (UInteger)wide:(Value *)v;
++ (String *)shape:(Kind)k;
++ (String *)whole:(UInteger)width;
++ (Kind)kindOf:(UInteger)width;
+- (Value *)give:(Instruction *)i;
+- (Value *)simd:(String *)how of:(Array<Value *> *)values gives:(Kind)k;
+- (Value *)simd:(String *)how of:(Array<Value *> *)values;
+- (Value *)scalar:(String *)op how:(String *)how of:(Array<Value *> *)values gives:(Kind)k;
+/// The name of part `n` of a value
++ (String *)part:(UInteger)n of:(String *)name;
+- (Lanes *)lanes:(Value *)v;
+- (Lanes *)constant:(Value *)v width:(UInteger)width;
+/// The same whole numbers, wider or narrower
+- (Lanes *)lanes:(Lanes *)l width:(UInteger)width signed:(BOOL)isSigned;
+/// Vectors of bits with other lanes
+- (Lanes *)bits:(Lanes *)l width:(UInteger)width;
+/// The bytes of `result`, each from the place in `from` that `places` says; 65535 is any
+- (Lanes *)pick:(Array<UInteger> *)places from:(Array<Value *> *)from count:(UInteger)count width:(UInteger)width;
+/// Gives `l` the names that belong to what `i` makes
+- (void)name:(Lanes *)l as:(Instruction *)i;
+- (void)nameOne:(Value *)v as:(Instruction *)i;
+- (Value *)number:(UInteger)n of:(Value *)v;
+/// Number `n` of `v`, where each of them is the same: what that is, or `nil`
+- (Value *)every:(Value *)v;
+- (Lanes *)together:(Array<Value *> *)numbers type:(Type *)t;
+- (Value *)set:(Value *)part lane:(UInteger)n to:(Value *)v kind:(Kind)k;
+- (Value *)all:(Value *)v kind:(Kind)k;
+
+- (void)instruction:(Instruction *)i;
+- (void)load:(Instruction *)i;
+- (void)store:(Instruction *)i;
+- (void)binary:(Instruction *)i;
+- (void)compare:(Instruction *)i;
+- (void)convert:(Instruction *)i;
+- (void)cast:(Instruction *)i;
+- (void)choose:(Instruction *)i;
+- (void)insert:(Instruction *)i;
+- (void)extract:(Instruction *)i;
+- (void)shuffle:(Instruction *)i;
+- (void)call:(Instruction *)i;
+- (BOOL)builtIn:(Instruction *)i;
+- (void)reduce:(Instruction *)i how:(String *)how;
+- (void)one:(Instruction *)i;
+- (Lanes *)both:(String *)how lanes:(Lanes *)a and:(Lanes *)b;
+- (Lanes *)turned:(Lanes *)a;
+- (Value *)bitsOf:(Lanes *)l gives:(Kind)k;
+- (Type *)inMemory:(Type *)t;
+@end
+
+@implementation Vectors
+- (instancetype)init
+{
+    self.numbers = [MutableDictionary dictionary];
+    // from 13 on, in the order of their numbers; `-` is none that is used here
+    String *names = @"i8x16.shuffle i8x16.swizzle i8x16.splat i16x8.splat i32x4.splat i64x2.splat f32x4.splat f64x2.splat i8x16.extract_lane_s i8x16.extract_lane_u i8x16.replace_lane i16x8.extract_lane_s i16x8.extract_lane_u i16x8.replace_lane i32x4.extract_lane i32x4.replace_lane i64x2.extract_lane i64x2.replace_lane f32x4.extract_lane f32x4.replace_lane f64x2.extract_lane f64x2.replace_lane i8x16.eq i8x16.ne i8x16.lt_s i8x16.lt_u i8x16.gt_s i8x16.gt_u i8x16.le_s i8x16.le_u i8x16.ge_s i8x16.ge_u i16x8.eq i16x8.ne i16x8.lt_s i16x8.lt_u i16x8.gt_s i16x8.gt_u i16x8.le_s i16x8.le_u i16x8.ge_s i16x8.ge_u i32x4.eq i32x4.ne i32x4.lt_s i32x4.lt_u i32x4.gt_s i32x4.gt_u i32x4.le_s i32x4.le_u i32x4.ge_s i32x4.ge_u f32x4.eq f32x4.ne f32x4.lt f32x4.gt f32x4.le f32x4.ge f64x2.eq f64x2.ne f64x2.lt f64x2.gt f64x2.le f64x2.ge v128.not v128.and v128.andnot v128.or v128.xor v128.bitselect v128.any_true - - - - - - - - - - f32x4.demote_f64x2_zero f64x2.promote_low_f32x4 i8x16.abs i8x16.neg i8x16.popcnt i8x16.all_true i8x16.bitmask i8x16.narrow_i16x8_s i8x16.narrow_i16x8_u f32x4.ceil f32x4.floor f32x4.trunc f32x4.nearest i8x16.shl i8x16.shr_s i8x16.shr_u i8x16.add i8x16.add_sat_s i8x16.add_sat_u i8x16.sub i8x16.sub_sat_s i8x16.sub_sat_u f64x2.ceil f64x2.floor i8x16.min_s i8x16.min_u i8x16.max_s i8x16.max_u f64x2.trunc i8x16.avgr_u - - - - i16x8.abs i16x8.neg i16x8.q15mulr_sat_s i16x8.all_true i16x8.bitmask i16x8.narrow_i32x4_s i16x8.narrow_i32x4_u i16x8.extend_low_i8x16_s i16x8.extend_high_i8x16_s i16x8.extend_low_i8x16_u i16x8.extend_high_i8x16_u i16x8.shl i16x8.shr_s i16x8.shr_u i16x8.add i16x8.add_sat_s i16x8.add_sat_u i16x8.sub i16x8.sub_sat_s i16x8.sub_sat_u f64x2.nearest i16x8.mul i16x8.min_s i16x8.min_u i16x8.max_s i16x8.max_u - i16x8.avgr_u - - - - i32x4.abs i32x4.neg - i32x4.all_true i32x4.bitmask - - i32x4.extend_low_i16x8_s i32x4.extend_high_i16x8_s i32x4.extend_low_i16x8_u i32x4.extend_high_i16x8_u i32x4.shl i32x4.shr_s i32x4.shr_u i32x4.add - - i32x4.sub - - - i32x4.mul i32x4.min_s i32x4.min_u i32x4.max_s i32x4.max_u i32x4.dot_i16x8_s - - - - - i64x2.abs i64x2.neg - i64x2.all_true i64x2.bitmask - - i64x2.extend_low_i32x4_s i64x2.extend_high_i32x4_s i64x2.extend_low_i32x4_u i64x2.extend_high_i32x4_u i64x2.shl i64x2.shr_s i64x2.shr_u i64x2.add - - i64x2.sub - - - i64x2.mul i64x2.eq i64x2.ne i64x2.lt_s i64x2.gt_s i64x2.le_s i64x2.ge_s - - - - f32x4.abs f32x4.neg - f32x4.sqrt f32x4.add f32x4.sub f32x4.mul f32x4.div f32x4.min f32x4.max f32x4.pmin f32x4.pmax f64x2.abs f64x2.neg - f64x2.sqrt f64x2.add f64x2.sub f64x2.mul f64x2.div f64x2.min f64x2.max f64x2.pmin f64x2.pmax i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u i32x4.trunc_sat_f64x2_s_zero i32x4.trunc_sat_f64x2_u_zero f64x2.convert_low_i32x4_s f64x2.convert_low_i32x4_u";
+    UInteger n = 13; for (String *s in [names componentsSeparatedByString:@" "]) { self.numbers[s] = n; n += 1; }
+    self.numbers[@"v128.const"] = 12;
+    return self;
+}
+- (void)wrong:(String *)why { if (self.why.length == 0) { self.why = self.line > 0 ? [String stringWithFormat:@"line %zu: %@", self.line, why] : why; } }
+- (BOOL)isMany:(Type *)t { return t.kind == ManyKind; }
+- (Type *)part { return [Type plain:VectorKind]; }
++ (BOOL)isIn:(Function *)f
+{
+    if (f.gives.kind == ManyKind) { return YES; } for (Value *p in f.params) { if (p.type.kind == ManyKind) { return YES; } }
+    for (Block *b in f.blocks) { for (Instruction *i in b.body) { if (i.type.kind == ManyKind) { return YES; } for (Value *v in i.values) { if (v.type.kind == ManyKind) { return YES; } } } }
+    return NO;
+}
++ (String *)shape:(Kind)k { return k == ByteKind || k == BitKind ? @"i8x16" : k == ShortKind ? @"i16x8" : k == LongKind ? @"i64x2" : k == FloatKind ? @"f32x4" : k == DoubleKind ? @"f64x2" : @"i32x4"; }
++ (String *)whole:(UInteger)width { return width == 1 ? @"i8x16" : width == 2 ? @"i16x8" : width == 4 ? @"i32x4" : @"i64x2"; }
++ (Kind)kindOf:(UInteger)width { return width == 1 ? ByteKind : width == 2 ? ShortKind : width == 4 ? IntKind : LongKind; }
++ (String *)part:(UInteger)n of:(String *)name { return [String stringWithFormat:@"%@~v%zu", name, n]; }
+
+/// What came last gives its parts the names, so a value can be used above the line that makes it
+- (UInteger)widthOf:(Value *)v depth:(int)depth
+{
+    if (v.type.kind != ManyKind) { return 1; }
+    Kind k = v.type.parts[0].kind; if (k != BitKind) { return [v.type.parts[0] size]; }
+    if (v.form != LocalValue || depth == 0) { return 1; }
+    UInteger known = self.widths[v.name]; if (known > 0) { return known; }
+    UInteger at = self.madeAt[v.name]; UInteger w = 1;
+    if (at > 0) {
+        Instruction *i = self.all[at - 1];
+        if ([@[@"icmp", @"fcmp", @"trunc"] containsObject:i.op]) { w = [i.values[0].type.parts[0] size]; }
+        else if ([@[@"and", @"or", @"xor"] containsObject:i.op]) { w = [self widthOf:i.values[i.values[0].form == LocalValue ? 0 : 1] depth:depth - 1]; }
+        else if ([@[@"shufflevector", @"freeze", @"insertelement"] containsObject:i.op]) { w = [self widthOf:i.values[0] depth:depth - 1]; }
+        else if ([i.op isEqualToString:@"select"]) { w = [self widthOf:i.values[1] depth:depth - 1]; }
+    }
+    self.widths[v.name] = w; return w;
+}
+- (UInteger)wide:(Value *)v { return [self widthOf:v depth:40]; }
+
+- (Value *)give:(Instruction *)i { i.line = self.line; if (i.name.length == 0) { self.made += 1; i.name = [String stringWithFormat:@"~w%zu", self.made]; } [self.out addObject:i]; return [Value local:i.name type:i.type]; }
+- (Value *)simd:(String *)how of:(Array<Value *> *)values gives:(Kind)k
+{
+    Instruction *i = [Instruction op:@"simd" line:self.line]; i.how = how; i.type = [Type plain:k]; [i.values addObjectsFromArray:values];
+    i.place = self.numbers[[how componentsSeparatedByString:@" "][0]];
+    if (i.place == 0) { [self wrong:[String stringWithFormat:@"WebAssembly has no `%@`", how]]; }
+    return [self give:i];
+}
+- (Value *)simd:(String *)how of:(Array<Value *> *)values { return [self simd:how of:values gives:VectorKind]; }
+- (Value *)scalar:(String *)op how:(String *)how of:(Array<Value *> *)values gives:(Kind)k
+{
+    Instruction *i = [Instruction op:op line:self.line]; i.how = how; i.type = [Type plain:k]; [i.values addObjectsFromArray:values]; return [self give:i];
+}
+
+- (Lanes *)constant:(Value *)v width:(UInteger)width
+{
+    UInteger count = v.type.count; Lanes *l = [Lanes count:count width:width]; UInteger parts = [Lanes parts:count * width];
+    if (v.form != StructValue) { for (UInteger n = 0; n < parts; n++) { [l.parts addObject:[Value number:0 kind:VectorKind]]; } return l; }
+    BOOL isBit = v.type.parts[0].kind == BitKind;
+    for (UInteger n = 0; n < parts; n++) {
+        UInt64 low = 0; UInt64 high = 0;
+        for (UInteger b = 0; b < 16; b++) {
+            UInteger at = (n * 16 + b) / width; if (at >= count) { break; }
+            Value *e = v.parts[at]; if (e.form != NumberValue) { [self wrong:@"only numbers can be in a constant vector"]; return l; }
+            UInt64 x = isBit ? ((e.number & 1) == 1 ? 255 : 0) : (e.number >> (UInt64)(8 * ((n * 16 + b) % width))) & 255;
+            if (b < 8) { low |= x << (UInt64)(8 * b); } else { high |= x << (UInt64)(8 * (b - 8)); }
+        }
+        // one of which only a part is used: the same again above it, which makes more of them alike
+        if (count * width < 16 && count * width == 8) { high = low; }
+        [l.parts addObject:low == 0 && high == 0 ? [Value number:0 kind:VectorKind] : [self simd:[String stringWithFormat:@"v128.const %llu %llu %llu %llu", low & 4294967295, low >> 32, high & 4294967295, high >> 32] of:@[]]];
+    }
+    return l;
+}
+- (Lanes *)lanes:(Value *)v
+{
+    UInteger w = [self wide:v]; if (v.form != LocalValue) { return [self constant:v width:w]; }
+    Lanes *l = [Lanes count:v.type.count width:w]; for (UInteger n = 0; n < [Lanes parts:l.count * w]; n++) { [l.parts addObject:[Value local:[Vectors part:n of:v.name] type:[self part]]]; }
+    return l;
+}
+- (Lanes *)lanes:(Lanes *)from width:(UInteger)width signed:(BOOL)isSigned
+{
+    Lanes *l = from;
+    while (l.width < width) {
+        Lanes *m = [Lanes count:l.count width:l.width * 2]; String *to = [Vectors whole:m.width]; String *was = [Vectors whole:l.width];
+        for (UInteger n = 0; n < [Lanes parts:m.count * m.width]; n++) { [m.parts addObject:[self simd:[String stringWithFormat:@"%@.extend_%@_%@_%@", to, n % 2 == 0 ? @"low" : @"high", was, isSigned ? @"s" : @"u"] of:@[l.parts[n / 2]]]]; }
+        l = m;
+    }
+    if (l.width > width) {
+        // the lower bytes of each
+        MutableArray<UInteger> *places = [MutableArray array];
+        for (UInteger n = 0; n < l.count; n++) { for (UInteger b = 0; b < width; b++) { [places addObject:n * l.width + b]; } }
+        return [self pick:places from:l.parts count:l.count width:width];
+    }
+    return l;
+}
+- (Lanes *)bits:(Lanes *)from width:(UInteger)width
+{
+    Lanes *l = from;
+    while (l.width > width && l.width <= 4) {
+        Lanes *m = [Lanes count:l.count width:l.width / 2]; String *how = [String stringWithFormat:@"%@.narrow_%@_s", [Vectors whole:m.width], [Vectors whole:l.width]];
+        for (UInteger n = 0; n < [Lanes parts:m.count * m.width]; n++) { Value *a = l.parts[2 * n]; [m.parts addObject:[self simd:how of:@[a, 2 * n + 1 < l.parts.count ? l.parts[2 * n + 1] : a]]]; }
+        l = m;
+    }
+    if (l.width == 8 && width < 8) { return [self bits:[self lanes:l width:4 signed:YES] width:width]; }
+    return l.width == width ? l : [self lanes:l width:width signed:YES];
+}
+- (Lanes *)pick:(Array<UInteger> *)places from:(Array<Value *> *)from count:(UInteger)count width:(UInteger)width
+{
+    Lanes *l = [Lanes count:count width:width];
+    for (UInteger n = 0; n < [Lanes parts:count * width]; n++) {
+        MutableArray<UInteger> *parts = [MutableArray array]; BOOL isSame = YES;
+        for (UInteger b = 0; b < 16; b++) {
+            UInteger p = n * 16 + b < places.count ? places[n * 16 + b] : 65535; if (p == 65535) { continue; }
+            if (![parts containsObject:p / 16]) { [parts addObject:p / 16]; } if (p % 16 != b) { isSame = NO; }
+        }
+        if (parts.count == 0) { [l.parts addObject:[Value number:0 kind:VectorKind]]; continue; }
+        if (parts.count == 1 && isSame) { [l.parts addObject:from[parts[0]]]; continue; }
+        Value *v = from[parts[0]];
+        for (UInteger t = 1; t == 1 || t < parts.count; t++) {
+            // what is in place already stays there
+            MutableString *how = [MutableString stringWithString:@"i8x16.shuffle"]; UInteger next = t < parts.count ? parts[t] : 65535;
+            for (UInteger b = 0; b < 16; b++) {
+                UInteger p = n * 16 + b < places.count ? places[n * 16 + b] : 65535; UInteger x = b;
+                if (p != 65535) { if (p / 16 == next) { x = 16 + p % 16; } else if (t == 1 && p / 16 == parts[0]) { x = p % 16; } }
+                [how appendFormat:@" %zu", x];
+            }
+            v = [self simd:how of:@[v, t < parts.count ? from[parts[t]] : v]];
+        }
+        [l.parts addObject:v];
+    }
+    return l;
+}
+- (void)nameOne:(Value *)v as:(Instruction *)i { if (i.name.length == 0) { return; } Instruction *f = [Instruction op:@"freeze" line:self.line]; f.type = v.type; f.name = i.name; [f.values addObject:v]; [self.out addObject:f]; }
+- (void)name:(Lanes *)l as:(Instruction *)i
+{
+    if (i.name.length == 0) { return; }
+    Lanes *m = l; UInteger w = [self wide:[Value local:i.name type:i.type]]; if (w != l.width) { m = i.type.parts[0].kind == BitKind ? [self bits:l width:w] : l; }
+    for (UInteger n = 0; n < m.parts.count; n++) { Instruction *f = [Instruction op:@"freeze" line:self.line]; f.type = [self part]; f.name = [Vectors part:n of:i.name]; [f.values addObject:m.parts[n]]; [self.out addObject:f]; }
+}
+- (Value *)all:(Value *)v kind:(Kind)k { return [self simd:[[Vectors shape:k] stringByAppendingString:@".splat"] of:@[v]]; }
+- (Value *)set:(Value *)part lane:(UInteger)n to:(Value *)v kind:(Kind)k { return [self simd:[String stringWithFormat:@"%@.replace_lane %zu", [Vectors shape:k], n] of:@[part, v]]; }
+/// One number out of a vector. A bit is 0 or 1
+- (Value *)number:(UInteger)n of:(Value *)v
+{
+    Type *t = v.type.parts[0];
+    if (v.form == StructValue) { return v.parts[n]; } if (v.form != LocalValue) { return [Value number:0 kind:t.kind]; }
+    Lanes *l = [self lanes:v]; Kind k = t.kind == BitKind ? [Vectors kindOf:l.width] : t.kind; UInteger per = 16 / l.width;
+    Value *x = [self simd:[String stringWithFormat:@"%@.extract_lane%@ %zu", [Vectors shape:k], k == ByteKind || k == ShortKind ? @"_u" : @"", n % per] of:@[l.parts[n / per]] gives:k];
+    return t.kind == BitKind ? [self scalar:@"icmp" how:@"ne" of:@[x, [Value number:0 kind:k]] gives:BitKind] : x;
+}
+- (Lanes *)together:(Array<Value *> *)numbers type:(Type *)t
+{
+    Kind k = t.parts[0].kind; BOOL isBit = k == BitKind; UInteger w = isBit ? 1 : [t.parts[0] size]; Lanes *l = [Lanes count:numbers.count width:w]; UInteger per = 16 / w;
+    for (UInteger n = 0; n < numbers.count; n += per) {
+        Value *part = [Value number:0 kind:VectorKind];
+        for (UInteger m = n; m < n + per && m < numbers.count; m++) {
+            Value *v = numbers[m]; if (isBit) { Value *x = [self scalar:@"zext" how:@"" of:@[v] gives:IntKind]; v = [self scalar:@"sub" how:@"" of:@[[Value number:0 kind:IntKind], x] gives:IntKind]; }
+            part = m == n ? [self all:v kind:k] : [self set:part lane:m - n to:v kind:k];
+        }
+        [l.parts addObject:part];
+    }
+    return l;
+}
+- (Value *)every:(Value *)v
+{
+    if (v.form == StructValue) { Value *first = v.parts[0]; for (Value *p in v.parts) { if (p.form != NumberValue || p.number != first.number) { return nil; } } return first; }
+    if (v.form != LocalValue) { return [Value number:0 kind:v.type.parts[0].kind]; }
+    UInteger at = self.madeAt[v.name]; if (at == 0) { return nil; }
+    Instruction *i = self.all[at - 1]; if (![i.op isEqualToString:@"shufflevector"] || i.values[0].form != LocalValue) { return nil; }
+    if (i.values[2].form == StructValue) { for (Value *p in i.values[2].parts) { if (![p isNumber:0]) { return nil; } } }
+    at = self.madeAt[i.values[0].name]; if (at == 0) { return nil; }
+    Instruction *j = self.all[at - 1]; if (![j.op isEqualToString:@"insertelement"] || ![j.values[2] isNumber:0]) { return nil; }
+    return j.values[1];
+}
+
+- (Type *)inMemory:(Type *)t { if (t.kind != ManyKind) { return t; } Type *r = [Type plain:RowKind]; r.count = t.count; [r.parts addObject:t.parts[0]]; return r; }
+- (void)load:(Instruction *)i
+{
+    if (i.type.parts[0].kind == BitKind) { [self wrong:@"vectors of bits in memory are not supported"]; return; }
+    UInteger size = [i.type size]; Lanes *l = [Lanes count:i.type.count width:[i.type.parts[0] size]]; Value *from = i.values[0];
+    for (UInteger n = 0; n < [Lanes parts:size]; n++) {
+        Kind k = size >= 16 ? VectorKind : [Vectors kindOf:size]; Value *v = [self scalar:@"load" how:@"" of:@[[from plus:(UInt64)(n * 16)]] gives:k];
+        [l.parts addObject:k == VectorKind ? v : [self all:v kind:k]];
+    }
+    [self name:l as:i];
+}
+- (void)store:(Instruction *)i
+{
+    Value *v = i.values[0]; if (v.type.parts[0].kind == BitKind) { [self wrong:@"vectors of bits in memory are not supported"]; return; }
+    UInteger size = [v.type size]; Lanes *l = [self lanes:v];
+    for (UInteger n = 0; n < l.parts.count; n++) {
+        Value *x = l.parts[n];
+        if (size < 16) { Kind k = [Vectors kindOf:size]; x = [self simd:[String stringWithFormat:@"%@.extract_lane%@ 0", [Vectors shape:k], size < 4 ? @"_u" : @""] of:@[x] gives:k]; }
+        Instruction *s = [Instruction op:@"store" line:self.line]; s.type = x.type; [s.values addObject:x]; [s.values addObject:[i.values[1] plus:(UInt64)(n * 16)]]; [self.out addObject:s];
+    }
+}
+- (Lanes *)both:(String *)how lanes:(Lanes *)a and:(Lanes *)b { Lanes *l = [Lanes count:a.count width:a.width]; for (UInteger n = 0; n < a.parts.count; n++) { [l.parts addObject:[self simd:how of:@[a.parts[n], b.parts[n]]]]; } return l; }
+- (Lanes *)turned:(Lanes *)a { Lanes *l = [Lanes count:a.count width:a.width]; for (Value *p in a.parts) { [l.parts addObject:[self simd:@"v128.not" of:@[p]]]; } return l; }
+- (void)binary:(Instruction *)i
+{
+    Kind k = i.type.parts[0].kind; String *op = i.op;
+    if ([@[@"and", @"or", @"xor"] containsObject:op]) {
+        Value *other = nil; for (UInteger n = 0; n < 2; n++) { Value *e = [self every:i.values[n]]; if (e && [op isEqualToString:@"xor"]) { if (e.form == NumberValue && e.number == (k == BitKind ? 1 : k == ByteKind ? 255 : k == ShortKind ? 65535 : k == LongKind ? 18446744073709551615 : 4294967295)) { other = i.values[1 - n]; } } }
+        UInteger w = [self wide:[Value local:i.name type:i.type]]; if (other) { Lanes *l = [self lanes:other]; [self name:[self turned:k == BitKind ? [self bits:l width:w] : l] as:i]; return; }
+        MutableArray<Lanes *> *two = [MutableArray array];
+        for (Value *v in i.values) { [two addObject:k != BitKind ? [self lanes:v] : v.form == LocalValue ? [self bits:[self lanes:v] width:w] : [self constant:v width:w]]; }
+        [self name:[self both:[@"v128." stringByAppendingString:op] lanes:two[0] and:two[1]] as:i]; return;
+    }
+    if (k == BitKind) { [self wrong:[String stringWithFormat:@"`%@` of bits is not supported", op]]; return; }
+    String *s = [Vectors shape:k];
+    if ([@[@"shl", @"lshr", @"ashr"] containsObject:op]) {
+        Value *by = [self every:i.values[1]];
+        if (!by) { [self one:i]; return; }
+        // the number behind it has 32 bits
+        if (by.form == NumberValue) { by = [Value number:by.number & 63 kind:IntKind]; } else if (k == LongKind) { by = [self scalar:@"trunc" how:@"" of:@[by] gives:IntKind]; }
+        Lanes *a = [self lanes:i.values[0]]; Lanes *l = [Lanes count:a.count width:a.width]; String *how = [s stringByAppendingString:[op isEqualToString:@"shl"] ? @".shl" : [op isEqualToString:@"lshr"] ? @".shr_u" : @".shr_s"];
+        for (Value *p in a.parts) { [l.parts addObject:[self simd:how of:@[p, by]]]; } [self name:l as:i]; return;
+    }
+    Array<String *> *plain = @[@"add", @"sub", @"mul", @"fadd", @"fsub", @"fmul", @"fdiv"]; Array<String *> *names = @[@".add", @".sub", @".mul", @".add", @".sub", @".mul", @".div"];
+    for (UInteger n = 0; n < plain.count; n++) {
+        if (![plain[n] isEqualToString:op]) { continue; }
+        Lanes *a = [self lanes:i.values[0]]; Lanes *b = [self lanes:i.values[1]];
+        if (k == ByteKind && n == 2) { [self name:[self lanes:[self both:@"i16x8.mul" lanes:[self lanes:a width:2 signed:NO] and:[self lanes:b width:2 signed:NO]] width:1 signed:NO] as:i]; return; }
+        [self name:[self both:[s stringByAppendingString:names[n]] lanes:a and:b] as:i]; return;
+    }
+    [self one:i];
+}
+- (void)compare:(Instruction *)i
+{
+    Kind k = i.values[0].type.parts[0].kind; String *h = i.how; String *s = [Vectors shape:k]; BOOL isPointed = k == FloatKind || k == DoubleKind;
+    Lanes *a = [self lanes:i.values[0]]; Lanes *b = k == BitKind && i.values[1].form != LocalValue ? [self constant:i.values[1] width:a.width] : [self lanes:i.values[1]];
+    if (k == BitKind) {
+        if (![@[@"eq", @"ne"] containsObject:h]) { [self wrong:@"bits are only compared for being the same"]; return; }
+        Lanes *x = [self both:@"v128.xor" lanes:a and:[self bits:b width:a.width]]; [self name:[h isEqualToString:@"eq"] ? [self turned:x] : x as:i]; return;
+    }
+    if (isPointed) {
+        if ([h isEqualToString:@"true"] || [h isEqualToString:@"false"]) { Lanes *l = [Lanes count:a.count width:a.width]; for (Value *p in a.parts) { Value *zero = [Value number:0 kind:VectorKind]; [l.parts addObject:[h isEqualToString:@"true"] ? [self simd:@"v128.not" of:@[zero]] : zero]; if (p == nil) { break; } } [self name:l as:i]; return; }
+        String *eq = [s stringByAppendingString:@".eq"]; String *ne = [s stringByAppendingString:@".ne"];
+        if ([h isEqualToString:@"ord"]) { [self name:[self both:@"v128.and" lanes:[self both:eq lanes:a and:a] and:[self both:eq lanes:b and:b]] as:i]; return; }
+        if ([h isEqualToString:@"uno"]) { [self name:[self both:@"v128.or" lanes:[self both:ne lanes:a and:a] and:[self both:ne lanes:b and:b]] as:i]; return; }
+        if ([h isEqualToString:@"one"] || [h isEqualToString:@"ueq"]) {
+            Lanes *x = [self both:@"v128.or" lanes:[self both:[s stringByAppendingString:@".lt"] lanes:a and:b] and:[self both:[s stringByAppendingString:@".gt"] lanes:a and:b]]; [self name:[h isEqualToString:@"ueq"] ? [self turned:x] : x as:i]; return;
+        }
+        if ([h isEqualToString:@"oeq"]) { [self name:[self both:eq lanes:a and:b] as:i]; return; } if ([h isEqualToString:@"une"]) { [self name:[self both:ne lanes:a and:b] as:i]; return; }
+        // `ult`: not greater or equal, which one that is no number is not either
+        String *what = [h substringFromIndex:1]; BOOL turns = h[0] == 'u'; if (turns) { what = [what isEqualToString:@"lt"] ? @"ge" : [what isEqualToString:@"gt"] ? @"le" : [what isEqualToString:@"le"] ? @"gt" : @"lt"; }
+        Lanes *x = [self both:[String stringWithFormat:@"%@.%@", s, what] lanes:a and:b]; [self name:turns ? [self turned:x] : x as:i]; return;
+    }
+    if ([h isEqualToString:@"eq"] || [h isEqualToString:@"ne"]) { [self name:[self both:[String stringWithFormat:@"%@.%@", s, h] lanes:a and:b] as:i]; return; }
+    String *what = [h substringFromIndex:1]; BOOL isSigned = h[0] == 's';
+    if (k == LongKind && !isSigned) {
+        // there is no such thing for 64 bits: with the highest bit turned it is the same as with a sign
+        Value *top = [self all:[Value number:9223372036854775808 kind:LongKind] kind:LongKind]; Lanes *x = [Lanes count:a.count width:8]; Lanes *y = [Lanes count:a.count width:8];
+        for (UInteger n = 0; n < a.parts.count; n++) { [x.parts addObject:[self simd:@"v128.xor" of:@[a.parts[n], top]]]; [y.parts addObject:[self simd:@"v128.xor" of:@[b.parts[n], top]]]; }
+        a = x; b = y; isSigned = YES;
+    }
+    [self name:[self both:[String stringWithFormat:@"%@.%@_%@", s, what, isSigned ? @"s" : @"u"] lanes:a and:b] as:i];
+}
+- (void)convert:(Instruction *)i
+{
+    Value *v = i.values[0]; Kind from = v.type.parts[0].kind; Kind to = i.type.parts[0].kind; String *op = i.op; UInteger size = to == BitKind ? 1 : [i.type.parts[0] size]; Lanes *l = [self lanes:v];
+    if ([@[@"ptrtoint", @"inttoptr"] containsObject:op]) { [self name:l.width == size ? l : [self lanes:l width:size signed:NO] as:i]; return; }
+    if ([op isEqualToString:@"trunc"] && to == BitKind) {
+        // the lowest bit, all over
+        Lanes *m = [Lanes count:l.count width:l.width]; String *s = [Vectors whole:l.width]; Value *by = [Value number:(UInt64)(8 * l.width - 1) kind:IntKind];
+        for (Value *p in l.parts) { Value *up = [self simd:[s stringByAppendingString:@".shl"] of:@[p, by]]; [m.parts addObject:[self simd:[s stringByAppendingString:@".shr_s"] of:@[up, by]]]; }
+        [self name:m as:i]; return;
+    }
+    if ([op isEqualToString:@"trunc"]) { [self name:[self lanes:l width:size signed:NO] as:i]; return; }
+    if (from == BitKind && ([op isEqualToString:@"sext"] || [op isEqualToString:@"zext"])) {
+        Lanes *m = [self bits:l width:size]; if ([op isEqualToString:@"sext"]) { [self name:m as:i]; return; }
+        Lanes *one = [Lanes count:m.count width:size]; for (Value *p in m.parts) { [one.parts addObject:[self simd:[[Vectors whole:size] stringByAppendingString:@".shr_u"] of:@[p, [Value number:(UInt64)(8 * size - 1) kind:IntKind]]]]; }
+        [self name:one as:i]; return;
+    }
+    if ([op isEqualToString:@"sext"] || [op isEqualToString:@"zext"]) { [self name:[self lanes:l width:size signed:[op isEqualToString:@"sext"]] as:i]; return; }
+    String *how = @""; BOOL isSigned = [op isEqualToString:@"sitofp"] || [op isEqualToString:@"fptosi"];
+    if (from == IntKind && to == FloatKind) { how = isSigned ? @"f32x4.convert_i32x4_s" : @"f32x4.convert_i32x4_u"; }
+    if (from == FloatKind && to == IntKind) { how = isSigned ? @"i32x4.trunc_sat_f32x4_s" : @"i32x4.trunc_sat_f32x4_u"; }
+    if (how.length > 0) { Lanes *m = [Lanes count:l.count width:4]; for (Value *p in l.parts) { [m.parts addObject:[self simd:how of:@[p]]]; } [self name:m as:i]; return; }
+    if (to == DoubleKind && (from == IntKind || from == FloatKind)) {
+        how = from == FloatKind ? @"f64x2.promote_low_f32x4" : isSigned ? @"f64x2.convert_low_i32x4_s" : @"f64x2.convert_low_i32x4_u"; Lanes *m = [Lanes count:l.count width:8];
+        for (UInteger n = 0; n < [Lanes parts:l.count * 8]; n++) { Value *p = l.parts[n / 2]; if (n % 2 == 1) { p = [self simd:@"i8x16.shuffle 8 9 10 11 12 13 14 15 8 9 10 11 12 13 14 15" of:@[p, p]]; } [m.parts addObject:[self simd:how of:@[p]]]; }
+        [self name:m as:i]; return;
+    }
+    if (from == DoubleKind && (to == IntKind || to == FloatKind)) {
+        how = to == FloatKind ? @"f32x4.demote_f64x2_zero" : isSigned ? @"i32x4.trunc_sat_f64x2_s_zero" : @"i32x4.trunc_sat_f64x2_u_zero"; Lanes *m = [Lanes count:l.count width:4];
+        for (UInteger n = 0; n < l.parts.count; n += 2) {
+            Value *p = [self simd:how of:@[l.parts[n]]]; if (n + 1 < l.parts.count) { Value *q = [self simd:how of:@[l.parts[n + 1]]]; p = [self simd:@"i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23" of:@[p, q]]; }
+            [m.parts addObject:p];
+        }
+        [self name:m as:i]; return;
+    }
+    [self one:i];
+}
+/// One bit for each lane, the first one lowest
+- (Value *)bitsOf:(Lanes *)from gives:(Kind)k
+{
+    Lanes *l = from.width > 1 && from.parts.count > 1 ? [self bits:from width:1] : from; BOOL isLong = k == LongKind; Kind in = isLong ? LongKind : IntKind; Value *all = nil; UInteger per = 16 / l.width;
+    for (UInteger n = 0; n < l.parts.count; n++) {
+        Value *b = [self simd:[[Vectors whole:l.width] stringByAppendingString:@".bitmask"] of:@[l.parts[n]] gives:IntKind];
+        if (l.count < per) { b = [self scalar:@"and" how:@"" of:@[b, [Value number:((UInt64)1 << (UInt64)l.count) - 1 kind:IntKind]] gives:IntKind]; }
+        if (isLong) { b = [self scalar:@"zext" how:@"" of:@[b] gives:LongKind]; }
+        if (n > 0) { b = [self scalar:@"shl" how:@"" of:@[b, [Value number:(UInt64)(n * per) kind:in]] gives:in]; }
+        all = all ? [self scalar:@"or" how:@"" of:@[all, b] gives:in] : b;
+    }
+    Value *r = all ? all : [Value number:0 kind:in]; return in == k ? r : [self scalar:@"trunc" how:@"" of:@[r] gives:k];
+}
+- (void)cast:(Instruction *)i
+{
+    Value *v = i.values[0]; Type *to = i.type; BOOL isFrom = [self isMany:v.type]; BOOL isTo = [self isMany:to];
+    if (isFrom && isTo) {
+        if ((v.type.parts[0].kind == BitKind) != (to.parts[0].kind == BitKind)) { [self wrong:@"this `bitcast` of bits is not supported"]; return; }
+        Lanes *l = [self lanes:v]; Lanes *m = [Lanes count:to.count width:[to.parts[0] size]]; if (to.parts[0].kind == BitKind) { m.width = l.width; } [m.parts addObjectsFromArray:l.parts]; [self name:m as:i]; return;
+    }
+    if (isFrom) {
+        if (v.type.parts[0].kind == BitKind) {
+            if (to.kind != ByteKind && to.kind != ShortKind && to.kind != IntKind && to.kind != LongKind) { [self wrong:@"this `bitcast` of bits is not supported"]; return; }
+            [self nameOne:[self bitsOf:[self lanes:v] gives:to.kind] as:i]; return;
+        }
+        Value *p = [self lanes:v].parts[0];
+        if (to.kind == StructKind) {
+            Instruction *was = nil; for (UInteger n = 0; n < 2; n++) {
+                Value *half = [self simd:[String stringWithFormat:@"i64x2.extract_lane %zu", n] of:@[p] gives:LongKind]; Instruction *j = [Instruction op:@"insertvalue" line:self.line]; j.type = to; j.place = n;
+                [j.values addObject:was ? [Value local:was.name type:to] : [Value of:NothingValue type:to]]; [j.values addObject:half]; if (n == 1) { j.name = i.name; } [self give:j]; was = j;
+            }
+            return;
+        }
+        [self nameOne:[self simd:[String stringWithFormat:@"%@.extract_lane%@ 0", [Vectors shape:to.kind], to.kind == ByteKind || to.kind == ShortKind ? @"_u" : @""] of:@[p] gives:to.kind] as:i]; return;
+    }
+    Lanes *l = [Lanes count:to.count width:[to.parts[0] size]]; if (to.parts[0].kind == BitKind) { [self wrong:@"this `bitcast` of bits is not supported"]; return; }
+    if (v.type.kind == StructKind) {
+        MutableArray<Value *> *two = [MutableArray array]; for (UInteger n = 0; n < 2; n++) { Instruction *x = [Instruction op:@"extractvalue" line:self.line]; x.type = [Type plain:LongKind]; x.place = n; [x.values addObject:v]; [two addObject:[self give:x]]; }
+        [l.parts addObject:[self set:[self all:two[0] kind:LongKind] lane:1 to:two[1] kind:LongKind]];
+    } else { [l.parts addObject:[self all:v kind:v.type.kind]]; }
+    [self name:l as:i];
+}
+- (void)choose:(Instruction *)i
+{
+    Value *c = i.values[0]; BOOL isBit = i.type.parts[0].kind == BitKind; UInteger w = [self wide:[Value local:i.name type:i.type]];
+    Lanes *a = [self lanes:i.values[1]]; Lanes *b = [self lanes:i.values[2]];
+    if (isBit) { a = i.values[1].form == LocalValue ? [self bits:a width:w] : [self constant:i.values[1] width:w]; b = i.values[2].form == LocalValue ? [self bits:b width:w] : [self constant:i.values[2] width:w]; }
+    Lanes *l = [Lanes count:a.count width:a.width]; if (![self isMany:c.type]) { for (UInteger n = 0; n < a.parts.count; n++) { [l.parts addObject:[self scalar:@"select" how:@"" of:@[c, a.parts[n], b.parts[n]] gives:VectorKind]]; } [self name:l as:i]; return; }
+    Lanes *m = c.form == LocalValue ? [self bits:[self lanes:c] width:a.width] : [self constant:c width:a.width];
+    for (UInteger n = 0; n < a.parts.count; n++) { [l.parts addObject:[self simd:@"v128.bitselect" of:@[a.parts[n], b.parts[n], m.parts[n]]]]; } [self name:l as:i];
+}
+- (void)insert:(Instruction *)i
+{
+    Value *at = i.values[2]; if (at.form != NumberValue) { [self wrong:@"a place in a vector that is not known beforehand is not supported"]; return; }
+    Kind k = i.type.parts[0].kind; UInteger w = [self wide:[Value local:i.name type:i.type]]; UInteger per = 16 / w; Lanes *l = i.values[0].form == LocalValue ? [self lanes:i.values[0]] : [self constant:i.values[0] width:w]; Value *v = i.values[1]; UInteger n = (UInteger)at.number;
+    if (n >= l.count) { [self wrong:@"this place is not in the vector"]; return; }
+    if (k == BitKind) { k = [Vectors kindOf:w]; v = [self scalar:@"select" how:@"" of:@[v, [Value number:w == 8 ? 18446744073709551615 : 4294967295 kind:w == 8 ? LongKind : IntKind], [Value number:0 kind:w == 8 ? LongKind : IntKind]] gives:w == 8 ? LongKind : IntKind]; }
+    // the first one of a new vector: what the others are does not matter
+    Lanes *m = [Lanes count:l.count width:w]; for (UInteger p = 0; p < l.parts.count; p++) { [m.parts addObject:p != n / per ? l.parts[p] : n == 0 && i.values[0].isAny ? [self all:v kind:k] : [self set:l.parts[p] lane:n % per to:v kind:k]]; }
+    [self name:m as:i];
+}
+- (void)extract:(Instruction *)i
+{
+    Value *at = i.values[1]; if (at.form != NumberValue) { [self wrong:@"a place in a vector that is not known beforehand is not supported"]; return; }
+    if (at.number >= (UInt64)i.values[0].type.count) { [self wrong:@"this place is not in the vector"]; return; }
+    [self nameOne:[self number:(UInteger)at.number of:i.values[0]] as:i];
+}
+- (void)shuffle:(Instruction *)i
+{
+    Value *a = i.values[0]; Value *b = i.values[1]; Value *m = i.values[2]; UInteger w = [self wide:[Value local:i.name type:i.type]]; Value *e = [self every:[Value local:i.name type:i.type]]; Kind k = i.type.parts[0].kind; UInteger count = i.type.count;
+    if (e && k != BitKind) { Value *one = [self all:e kind:k]; Lanes *l = [Lanes count:count width:w]; for (UInteger n = 0; n < [Lanes parts:count * w]; n++) { [l.parts addObject:one]; } [self name:l as:i]; return; }
+    Lanes *x = a.form == LocalValue ? [self lanes:a] : [self constant:a width:w]; Lanes *y = b.form == LocalValue ? [self lanes:b] : [self constant:b width:w]; if (k == BitKind) { x = [self bits:x width:w]; y = [self bits:y width:w]; }
+    MutableArray<Value *> *from = [MutableArray array]; [from addObjectsFromArray:x.parts]; [from addObjectsFromArray:y.parts]; MutableArray<UInteger> *places = [MutableArray array];
+    for (UInteger n = 0; n < count; n++) {
+        Value *p = m.form == StructValue ? m.parts[n] : nil; UInteger at = p ? (UInteger)p.number : 0; BOOL isAny = p ? p.isAny : m.isAny; if (at < a.type.count ? a.isAny : b.isAny) { isAny = YES; }
+        UInteger begins = at < a.type.count ? at * w : x.parts.count * 16 + (at - a.type.count) * w;
+        for (UInteger q = 0; q < w; q++) { [places addObject:isAny ? 65535 : begins + q]; }
+    }
+    [self name:[self pick:places from:from count:count width:w] as:i];
+}
+/// Number by number
+- (void)one:(Instruction *)i
+{
+    MutableArray<Value *> *numbers = [MutableArray array]; UInteger count = i.type.count; Kind k = i.type.parts[0].kind; String *how = i.how;
+    if ([i.op isEqualToString:@"call"]) {
+        // `llvm.fma.v4f32` of a vector is `llvm.fma.f32` of each
+        MutableArray<String *> *words = [MutableArray array]; for (String *w in [i.how componentsSeparatedByString:@"."]) {
+            UInteger n = 1; while (w.length > 1 && w[0] == 'v' && n < w.length && w[n] >= '0' && w[n] <= '9') { n += 1; } [words addObject:n > 1 ? [w substringFromIndex:n] : w];
+        }
+        how = [words componentsJoinedByString:@"."];
+    }
+    for (UInteger n = 0; n < count; n++) {
+        Instruction *j = [Instruction op:i.op line:self.line]; j.how = how; j.type = [Type plain:k]; for (Value *v in i.values) { [j.values addObject:[self isMany:v.type] ? [self number:n of:v] : v]; }
+        [numbers addObject:[self give:j]];
+    }
+    [self name:[self together:numbers type:i.type] as:i];
+}
+- (void)reduce:(Instruction *)i how:(String *)how
+{
+    BOOL hasFirst = i.values.count == 2; Value *v = i.values[i.values.count - 1]; Kind k = v.type.parts[0].kind; Lanes *l = [self lanes:v]; String *s = [Vectors shape:k];
+    if (k == BitKind) {
+        BOOL isAll = [@[@"and", @"umin", @"mul", @"smax"] containsObject:how]; if (!isAll && ![@[@"or", @"umax", @"smin"] containsObject:how]) { [self wrong:@"this is not supported for bits"]; return; }
+        if (l.count > 64) { [self wrong:@"this is not supported for more than 64 bits"]; return; }
+        Kind in = l.count > 32 ? LongKind : IntKind; Value *b = [self bitsOf:l gives:in]; UInt64 all = l.count == 64 ? 18446744073709551615 : ((UInt64)1 << (UInt64)l.count) - 1;
+        [self nameOne:[self scalar:@"icmp" how:isAll ? @"eq" : @"ne" of:@[b, [Value number:isAll ? all : 0 kind:in]] gives:BitKind] as:i]; return;
+    }
+    Array<String *> *names = @[@"add", @"mul", @"and", @"or", @"xor", @"smin", @"smax", @"umin", @"umax"]; Array<String *> *ops = @[@".add", @".mul", @"v128.and", @"v128.or", @"v128.xor", @".min_s", @".max_s", @".min_u", @".max_u"];
+    String *op = @""; for (UInteger n = 0; n < names.count; n++) { if ([names[n] isEqualToString:how]) { op = n > 1 && n < 5 ? ops[n] : [s stringByAppendingString:ops[n]]; } }
+    if (op.length == 0 || self.numbers[op] == 0) {
+        // one behind the other: with a point, the order matters
+        String *each = [@[@"fadd", @"fmul", @"mul"] containsObject:how] ? how : @""; String *call = each.length > 0 ? @"" : [String stringWithFormat:@"llvm.%@.%@", [how isEqualToString:@"fmin"] ? @"minnum" : [how isEqualToString:@"fmax"] ? @"maxnum" : [how isEqualToString:@"fminimum"] ? @"minimum" : [how isEqualToString:@"fmaximum"] ? @"maximum" : how, k == FloatKind ? @"f32" : k == DoubleKind ? @"f64" : k == LongKind ? @"i64" : k == IntKind ? @"i32" : k == ShortKind ? @"i16" : @"i8"];
+        Value *all = hasFirst ? i.values[0] : nil; for (UInteger n = 0; n < l.count; n++) { Value *x = [self number:n of:v]; all = all ? [self scalar:each.length > 0 ? each : @"call" how:call of:@[all, x] gives:k] : x; }
+        if (all) { [self nameOne:all as:i]; } return;
+    }
+    Value *all = l.parts[0]; for (UInteger n = 1; n < l.parts.count; n++) { all = [self simd:op of:@[all, l.parts[n]]]; }
+    UInteger left = MIN(l.count * l.width, (UInteger)16);
+    while (left > l.width) {
+        left = left / 2; MutableString *m = [MutableString stringWithString:@"i8x16.shuffle"]; for (UInteger b = 0; b < 16; b++) { [m appendFormat:@" %zu", (b + left) % 16]; }
+        Value *upper = [self simd:m of:@[all, all]]; all = [self simd:op of:@[all, upper]];
+    }
+    [self nameOne:[self simd:[String stringWithFormat:@"%@.extract_lane%@ 0", s, k == ByteKind || k == ShortKind ? @"_u" : @""] of:@[all] gives:k] as:i];
+}
+- (BOOL)builtIn:(Instruction *)i
+{
+    String *h = i.how; if ([h hasPrefix:@"llvm.vector.reduce."]) { [self reduce:i how:[h componentsSeparatedByString:@"."][3]]; return YES; }
+    if (![self isMany:i.type]) { return NO; }
+    Kind k = i.type.parts[0].kind; String *s = [Vectors shape:k];
+    Array<String *> *names = @[@"llvm.smin.", @"llvm.smax.", @"llvm.umin.", @"llvm.umax.", @"llvm.abs.", @"llvm.ctpop.", @"llvm.uadd.sat.", @"llvm.sadd.sat.", @"llvm.usub.sat.", @"llvm.ssub.sat.", @"llvm.fabs.", @"llvm.sqrt.", @"llvm.ceil.", @"llvm.floor.", @"llvm.trunc.", @"llvm.rint.", @"llvm.nearbyint.", @"llvm.minimum.", @"llvm.maximum."];
+    Array<String *> *ops = @[@".min_s", @".max_s", @".min_u", @".max_u", @".abs", @".popcnt", @".add_sat_u", @".add_sat_s", @".sub_sat_u", @".sub_sat_s", @".abs", @".sqrt", @".ceil", @".floor", @".trunc", @".nearest", @".nearest", @".min", @".max"];
+    for (UInteger n = 0; n < names.count; n++) {
+        if (![h hasPrefix:names[n]]) { continue; }
+        String *op = [s stringByAppendingString:ops[n]]; if (self.numbers[op] == 0) { break; }
+        BOOL isOne = n == 4 || n == 5 || (n >= 10 && n < 17); Lanes *a = [self lanes:i.values[0]]; if (!isOne) { [self name:[self both:op lanes:a and:[self lanes:i.values[1]]] as:i]; return YES; }
+        Lanes *l = [Lanes count:a.count width:a.width]; for (Value *p in a.parts) { [l.parts addObject:[self simd:op of:@[p]]]; } [self name:l as:i]; return YES;
+    }
+    if ([h hasPrefix:@"llvm.bswap."]) {
+        Lanes *a = [self lanes:i.values[0]]; MutableArray<UInteger> *places = [MutableArray array]; for (UInteger n = 0; n < a.count; n++) { for (UInteger b = a.width; b > 0; b--) { [places addObject:n * a.width + b - 1]; } }
+        [self name:[self pick:places from:a.parts count:a.count width:a.width] as:i]; return YES;
+    }
+    [self one:i]; return YES;
+}
+- (void)call:(Instruction *)i
+{
+    if ([i.how hasPrefix:@"llvm."]) { if (![self builtIn:i]) { [self wrong:[String stringWithFormat:@"`%@` is not supported yet", i.how]]; } return; }
+    Instruction *c = [Instruction op:@"call" line:self.line]; c.how = i.how; c.type = i.type; c.name = i.name;
+    for (Value *v in i.values) { if ([self isMany:v.type]) { [c.values addObjectsFromArray:[self lanes:v].parts]; } else { [c.values addObject:v]; } }
+    if (![self isMany:i.type]) { [self.out addObject:c]; return; }
+    if (i.type.parts[0].kind == BitKind) { [self wrong:@"vectors of bits are not given back"]; return; }
+    UInteger parts = [Lanes parts:[i.type size]]; if (i.name.length == 0) { self.made += 1; c.name = [String stringWithFormat:@"~w%zu", self.made]; } else { c.name = [i.name stringByAppendingString:@"~c"]; }
+    if (parts == 1) { c.type = [self part]; } else { Type *t = [Type plain:StructKind]; for (UInteger n = 0; n < parts; n++) { [t.parts addObject:[self part]]; } c.type = t; }
+    [self.out addObject:c]; Lanes *l = [Lanes count:i.type.count width:[i.type.parts[0] size]]; Value *all = [Value local:c.name type:c.type];
+    for (UInteger n = 0; n < parts; n++) { if (parts == 1) { [l.parts addObject:all]; continue; } Instruction *x = [Instruction op:@"extractvalue" line:self.line]; x.type = [self part]; x.place = n; [x.values addObject:all]; [l.parts addObject:[self give:x]]; }
+    [self name:l as:i];
+}
+- (void)instruction:(Instruction *)i
+{
+    String *op = i.op; BOOL isMany = [self isMany:i.type]; for (Value *v in i.values) { if ([self isMany:v.type]) { isMany = YES; } } if (!isMany) { [self.out addObject:i]; return; }
+    if ([op isEqualToString:@"phi"]) {
+        // what comes in is worked out at the end of the blocks that it comes from
+        Lanes *l = [self lanes:[Value local:i.name type:i.type]];
+        for (UInteger n = 0; n < l.parts.count; n++) { Instruction *p = [Instruction op:@"phi" line:self.line]; p.type = [self part]; p.name = l.parts[n].name; for (String *from in i.labels) { [p.labels addObject:from]; [p.values addObject:[Value local:[String stringWithFormat:@"%@~p%@", p.name, from] type:[self part]]]; } [self.out addObject:p]; }
+        return;
+    }
+    if ([op isEqualToString:@"alloca"]) { Instruction *a = [Instruction op:op line:self.line]; a.name = i.name; a.type = [i.type size] == 16 ? [self part] : [i.type size] < 16 ? [Type plain:[Vectors kindOf:[i.type size]]] : [self inMemory:i.type]; [self.out addObject:a]; return; }
+    if ([op isEqualToString:@"getelementptr"]) { i.type = [self inMemory:i.type]; for (Value *v in i.values) { if ([self isMany:v.type]) { [self wrong:@"a vector of addresses is not supported"]; } } [self.out addObject:i]; return; }
+    if ([op isEqualToString:@"load"]) { [self load:i]; return; }
+    if ([op isEqualToString:@"store"]) { [self store:i]; return; }
+    if ([op isEqualToString:@"icmp"] || [op isEqualToString:@"fcmp"]) { [self compare:i]; return; }
+    if ([op isEqualToString:@"select"]) { [self choose:i]; return; }
+    if ([op isEqualToString:@"insertelement"]) { [self insert:i]; return; }
+    if ([op isEqualToString:@"extractelement"]) { [self extract:i]; return; }
+    if ([op isEqualToString:@"shufflevector"]) { [self shuffle:i]; return; }
+    if ([op isEqualToString:@"freeze"]) { [self name:[self lanes:i.values[0]] as:i]; return; }
+    if ([op isEqualToString:@"fneg"]) { Lanes *a = [self lanes:i.values[0]]; Lanes *l = [Lanes count:a.count width:a.width]; for (Value *p in a.parts) { [l.parts addObject:[self simd:[[Vectors shape:i.type.parts[0].kind] stringByAppendingString:@".neg"] of:@[p]]]; } [self name:l as:i]; return; }
+    if ([op isEqualToString:@"bitcast"]) { [self cast:i]; return; }
+    if ([op isEqualToString:@"call"]) { [self call:i]; return; }
+    if ([op isEqualToString:@"ret"]) {
+        Lanes *l = [self lanes:i.values[0]]; Instruction *r = [Instruction op:@"ret" line:self.line]; if (l.parts.count == 1) { [r.values addObject:l.parts[0]]; } else { Value *v = [Value of:StructValue type:self.function.gives]; [v.parts addObjectsFromArray:l.parts]; [r.values addObject:v]; } [self.out addObject:r]; return;
+    }
+    if ([@[@"trunc", @"zext", @"sext", @"fptrunc", @"fpext", @"fptoui", @"fptosi", @"uitofp", @"sitofp", @"ptrtoint", @"inttoptr"] containsObject:op]) { [self convert:i]; return; }
+    if ([self isMany:i.type] && i.values.count == 2) { [self binary:i]; return; }
+    [self wrong:[String stringWithFormat:@"`%@` of a vector is not supported yet", op]];
+}
+- (void)head:(Function *)f
+{
+    MutableArray<Value *> *params = [MutableArray array];
+    for (Value *p in f.params) {
+        if (![self isMany:p.type]) { [params addObject:p]; continue; }
+        if (p.type.parts[0].kind == BitKind) { [self wrong:@"a vector of bits as a parameter is not supported"]; return; }
+        for (UInteger n = 0; n < [Lanes parts:[p.type size]]; n++) { [params addObject:[Value local:[Vectors part:n of:p.name] type:[self part]]]; }
+    }
+    f.params = params;
+    if ([self isMany:f.gives]) { UInteger parts = [Lanes parts:[f.gives size]]; Type *t = [self part]; if (parts > 1) { t = [Type plain:StructKind]; for (UInteger n = 0; n < parts; n++) { [t.parts addObject:[self part]]; } } f.gives = t; }
+}
+- (void)run:(Function *)f
+{
+    self.function = f; self.why = @""; self.line = 0; self.made = 0; self.all = [MutableArray array]; self.madeAt = [MutableDictionary dictionary]; self.widths = [MutableDictionary dictionary]; [self head:f];
+    for (Block *b in f.blocks) { for (Instruction *i in b.body) { [self.all addObject:i]; if (i.name.length > 0) { self.madeAt[i.name] = self.all.count; } } }
+    MutableDictionary<String *, UInteger> *blockAt = [MutableDictionary dictionary]; MutableArray<Block *> *was = [MutableArray array];
+    for (UInteger k = 0; k < f.blocks.count; k++) { blockAt[f.blocks[k].name] = k + 1; Block *w = [Block named:f.blocks[k].name]; w.body = f.blocks[k].body; [was addObject:w]; }
+    for (UInteger k = 0; k < f.blocks.count; k++) {
+        self.out = [MutableArray array]; for (Instruction *i in was[k].body) { self.line = i.line; [self instruction:i]; if (self.why.length > 0) { return; } } f.blocks[k].body = self.out;
+    }
+    for (UInteger k = 0; k < f.blocks.count; k++) {
+        for (Instruction *i in was[k].body) {
+            if (![i.op isEqualToString:@"phi"] || ![self isMany:i.type]) { continue; }
+            MutableArray<String *> *done = [MutableArray array]; self.line = i.line;
+            for (UInteger n = 0; n < i.values.count; n++) {
+                if ([done containsObject:i.labels[n]] || blockAt[i.labels[n]] == 0) { continue; } [done addObject:i.labels[n]];
+                MutableArray<Instruction *> *body = f.blocks[blockAt[i.labels[n]] - 1].body; Instruction *last = body.lastObject; [body removeLastObject]; self.out = body;
+                Lanes *l = [self lanes:i.values[n]]; if (i.type.parts[0].kind == BitKind) { l = [self bits:l width:1]; }
+                for (UInteger p = 0; p < l.parts.count; p++) { Instruction *f2 = [Instruction op:@"freeze" line:self.line]; f2.type = [self part]; f2.name = [String stringWithFormat:@"%@~p%@", [Vectors part:p of:i.name], i.labels[n]]; [f2.values addObject:l.parts[p]]; [body addObject:f2]; }
+                [body addObject:last]; if (self.why.length > 0) { return; }
+            }
+        }
+    }
+}
+@end
