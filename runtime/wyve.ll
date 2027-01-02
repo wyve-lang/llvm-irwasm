@@ -357,67 +357,6 @@ trap:
 
 ; A loop that fills a list from outside gives back what its rounds made once enough of it has come together. Wyve's own waits for 4 MB the first time, as new memory costs time
 ; on other machines. Here 1 MB is enough: it was not slower, and programs are small.
-; stands in for wyve_pool_full 208835337
-define ptr @wyve_pool_full({ptr, ptr} %m, i64 %moves) noinline cold {
-  %s = call ptr @llvm.threadlocal.address.p0(ptr @wyve_pool)
-  %cur = load ptr, ptr %s
-  %newest = getelementptr i8, ptr %s, i32 8
-  %c = load ptr, ptr %newest
-  %was = extractvalue {ptr, ptr} %m, 0
-  %chunk = extractvalue {ptr, ptr} %m, 1
-  %d = call ptr @llvm.threadlocal.address.p0(ptr @wyve_pool_due)
-  %due = load i1, ptr %d
-  store i1 false, ptr %d
-  %none = icmp eq ptr %chunk, null
-  br i1 %none, label %skip, label %count
-count:
-  br label %each
-each:
-  %q = phi ptr [ %c, %count ], [ %before, %more ]
-  %until = phi ptr [ %cur, %count ], [ %b.end, %more ]
-  %sum = phi i64 [ 0, %count ], [ %sum.1, %more ]
-  %u = ptrtoint ptr %until to i64
-  %is = icmp eq ptr %q, %chunk
-  br i1 %is, label %first, label %more
-more:
-  %q.a = ptrtoint ptr %q to i64
-  %in = sub i64 %u, %q.a
-  %sum.1 = add i64 %sum, %in
-  %before = load ptr, ptr %q
-  %b.end.p = getelementptr i8, ptr %before, i64 8
-  %b.end = load ptr, ptr %b.end.p
-  br label %each
-first:
-  %w = ptrtoint ptr %was to i64
-  %rest = sub i64 %u, %w
-  %all = add i64 %sum, %rest
-  %four = shl i64 %moves, 2
-  %little = icmp uge i64 %all, %four
-  %c.end.p = getelementptr i8, ptr %c, i64 8
-  %c.end = load ptr, ptr %c.end.p
-  %c.a = ptrtoint ptr %c to i64
-  %c.b = ptrtoint ptr %c.end to i64
-  %size = sub i64 %c.b, %c.a
-  %large = icmp uge i64 %size, 524288
-  %least = select i1 %large, i64 262144, i64 1048576
-  %much = icmp ugt i64 %all, %least
-  %enough = or i1 %much, %due
-  %other = icmp ne ptr %c, %chunk
-  %anew.0 = and i1 %large, %other
-  %anew = and i1 %anew.0, %enough
-  br i1 %anew, label %skip, label %ask
-skip:
-  ret ptr inttoptr (i64 1 to ptr)
-ask:
-  br i1 %enough, label %which, label %no
-which:
-  br i1 %little, label %yes, label %skip
-yes:
-  ret ptr null
-no:
-  %start = getelementptr i8, ptr %c, i64 32
-  ret ptr %start
-}
 
 ; Dictionaries look at eight slots at a time, of four bytes each. A slot is compared with the lower half of `w`, bit by bit. What is left of those where that is no more than
 ; the upper half of `w`, put together; and 2^32 if the last of the eight is free
