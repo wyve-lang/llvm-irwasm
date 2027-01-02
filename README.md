@@ -13,29 +13,29 @@ This is a prototype. All 222 programs in Wyve's `tests` that are for WebAssembly
 
 ## Measured
 
-Against the same 17 programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself: its v0.72.0-rc7, and Wyve's `develop` at 8d1ee0e4 with `-Oz`. On an Apple Silicon Mac with Node, on 2 January 2027, the median of nine runs by turns. Less is better everywhere. What is worse than Almide's is **bold**, for cycles from 3% on.
+Against the same 17 programs written in [Almide](https://github.com/almide/almide), whose compiler writes WebAssembly itself: its v0.72.0-rc7, and Wyve's `develop` at 9d15110a with `-Oz`. On an Apple Silicon Mac with Node, on 3 January 2027, the median of nine runs by turns. Less is better everywhere. What is worse than Almide's is **bold**, for cycles from 3% on.
 
 | | Mcycles | Almide | bytes | Almide | MB | Almide |
 |---|---:|---:|---:|---:|---:|---:|
-| `fib` | 322 | 358 | 5,387 | 5,553 | 0.3 | 0.4 |
-| `btrees` | 193 | 299 | 1,648 | 1,872 | 12.8 | 17.6 |
-| `spectralnorm` | **499** | 472 | 6,813 | 8,869 | 0.4 | 0.5 |
-| `nbody` | 171 | 170 | 7,503 | 11,049 | 0.3 | 0.4 |
-| `wordfreq` | 293 | 406 | **13,736** | 12,842 | 2.1 | 17.9 |
-| `strchurn` | 185 | 232 | **7,979** | 6,206 | 30.9 | 42.3 |
-| `jsonround` | **251** | 208 | **45,316** | 44,223 | 15.9 | 16.9 |
-| `fannkuch` | **776** | 749 | 7,504 | 9,230 | 0.3 | 0.4 |
-| `mandelbrot` | **158** | 149 | 4,972 | 7,520 | 0.5 | 0.6 |
-| `fft` | **294** | 134 | 9,303 | 16,291 | 4.3 | 4.4 |
-| `fasta` | 119 | 251 | 7,182 | 7,988 | 0.4 | 0.4 |
-| `mapbuild` | 163 | 203 | **12,790** | 12,071 | 14.9 | 22.1 |
-| `mutset` | **100** | 50 | 8,721 | 9,610 | 0.4 | 0.6 |
-| `listsort` | 27 | 73 | **34,728** | 2,759 | 0.3 | 0.5 |
-| `stations` | 102 | 100 | **15,522** | 12,571 | **2.9** | 2.8 |
-| `strcase` | 225 | 228 | 9,272 | 13,669 | 15.1 | 16.0 |
-| `listpipe` | **129** | 46 | **4,536** | 2,493 | 0.3 | 0.4 |
+| `fib` | 303 | 333 | 5,387 | 5,553 | 0.3 | 0.4 |
+| `btrees` | 156 | 260 | 1,648 | 1,872 | 12.8 | 17.6 |
+| `spectralnorm` | **466** | 426 | 6,814 | 8,869 | 0.4 | 0.5 |
+| `nbody` | 143 | 143 | 7,504 | 11,049 | 0.3 | 0.4 |
+| `wordfreq` | 258 | 353 | **13,696** | 12,842 | 2.1 | 17.9 |
+| `strchurn` | 155 | 194 | **7,979** | 6,206 | 30.9 | 42.3 |
+| `jsonround` | **197** | 166 | **44,820** | 44,223 | 15.9 | 16.9 |
+| `fannkuch` | 774 | 754 | 7,355 | 9,230 | 0.3 | 0.4 |
+| `mandelbrot` | **153** | 139 | 4,972 | 7,520 | 0.5 | 0.6 |
+| `fft` | 119 | 125 | 9,631 | 16,291 | 4.3 | 4.4 |
+| `fasta` | 107 | 235 | 7,182 | 7,988 | 0.4 | 0.4 |
+| `mapbuild` | 151 | 177 | 11,807 | 12,071 | 14.9 | 22.1 |
+| `mutset` | **40** | 38 | 7,733 | 9,610 | 0.4 | 0.6 |
+| `listsort` | 9 | 59 | **34,471** | 2,759 | 0.3 | 0.5 |
+| `stations` | 64 | 64 | **15,522** | 12,571 | **2.9** | 2.8 |
+| `strcase` | 171 | 173 | 9,242 | 13,669 | 15.1 | 16.0 |
+| `listpipe` | **98** | 14 | **4,453** | 2,493 | 0.3 | 0.4 |
 
-Seven are quicker than Almide's, seven are slower, and the others are the same. One takes more memory, and seven are larger. What is planned is in [issue #3](https://github.com/wyve-lang/llvm-irwasm/issues/3).
+Eight are quicker than Almide's, five are slower, and the others are the same. One takes more memory, and six are larger. What is planned is in [issue #3](https://github.com/wyve-lang/llvm-irwasm/issues/3).
 
 - The first seven were known while this compiler was made. The other ten were written by Almide's author to measure Almide, and then in Wyve with the same steps. Changes have been made for them since.
 - The Mac did other work at the same time, so the cycles are higher than they have to be, for both.
